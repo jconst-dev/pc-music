@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hardware Pulse | Real-time Monitor</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=JetBrains+Mono&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="background-glow"></div>
+    
+    <header>
+        <div class="logo">
+            <span class="pulse"></span>
+            <h1>HARDWARE<span>PULSE</span></h1>
+        </div>
+        <div class="system-status">
+            <span id="uptime">Status: Online</span>
+            <span class="separator">|</span>
+            <span id="last-update">Atualizando...</span>
+        </div>
+    </header>
+
+    <main class="dashboard-grid">
+        <!-- CPU Card -->
+        <section class="card cpu-card">
+            <div class="card-header">
+                <h2>PROCESSADOR (CPU)</h2>
+                <span class="badge" id="cpu-model">Core Count: --</span>
+            </div>
+            <div class="chart-container">
+                <canvas id="cpuChart"></canvas>
+            </div>
+            <div class="stats-row">
+                <div class="mini-stat">
+                    <span class="label">Total</span>
+                    <span class="value" id="cpu-total">--%</span>
+                </div>
+                <div class="mini-stat">
+                    <span class="label">Processing Flow</span>
+                    <span class="value" id="cpu-flow">-- Op/s</span>
+                </div>
+            </div>
+            <div class="data-stream-container">
+                <div class="stream-label">Fluxo de Dados: <span id="cpu-flow-detail">0 B/s</span></div>
+                <div class="stream-line"><div class="stream-particle" id="cpu-particle"></div></div>
+            </div>
+            <div class="mini-binary-console" id="cpu-binary"></div>
+            <div class="cores-grid" id="cpu-cores">
+                <!-- Cores dynamically populated -->
+            </div>
+        </section>
+
+        <!-- RAM Card -->
+        <section class="card ram-card">
+            <div class="card-header">
+                <h2>MEMÓRIA RAM</h2>
+            </div>
+            <div class="circle-chart-container">
+                <svg viewBox="0 0 36 36" class="circular-chart">
+                    <path class="circle-bg" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                    <path class="circle" id="ram-progress" stroke-dasharray="0, 100" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                    <text x="18" y="20.35" class="percentage" id="ram-percent" style="font-size: 8px;">--%</text>
+                </svg>
+            </div>
+            <div class="stats-list" id="ram-slots-container">
+                <!-- RAM slots dynamic -->
+            </div>
+            <div class="data-stream-container">
+                <div class="stream-label">Transferência RAM: <span id="ram-flow-detail">0 B/s</span></div>
+                <div class="stream-line"><div class="stream-particle ram" id="ram-particle"></div></div>
+            </div>
+            <div class="mini-binary-console" id="ram-binary"></div>
+            <div class="stats-list">
+                <div class="stat-item">
+                    <span>Usada</span>
+                    <span id="ram-used">-- GB</span>
+                </div>
+                <div class="stat-item">
+                    <span>Disponível</span>
+                    <span id="ram-available">-- GB</span>
+                </div>
+                <div class="stat-item">
+                    <span>Total</span>
+                    <span id="ram-total">-- GB</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- GPU Card (If exists) -->
+        <section class="card gpu-card" id="gpu-section">
+            <div class="card-header">
+                <h2>PLACA DE VÍDEO (GPU)</h2>
+                <span class="badge" id="gpu-name">Buscando...</span>
+            </div>
+            <div class="gpu-stats">
+                <div class="stat-main">
+                    <span class="value" id="gpu-util">--%</span>
+                    <span class="label">UTILIZAÇÃO</span>
+                </div>
+                <div class="stat-main">
+                    <span class="value" id="gpu-temp">--°C</span>
+                    <span class="label">TEMPERATURA</span>
+                </div>
+            </div>
+            <div class="progress-bar-container">
+                <div class="progress-label">VRAM: <span id="vram-used">--</span> / <span id="vram-total">--</span></div>
+                <div class="progress-bar">
+                    <div class="progress-fill" id="vram-fill" style="width: 0%"></div>
+                </div>
+            </div>
+            <div class="mini-binary-console" id="gpu-binary" style="margin-top: 15px; color: #ff0055; border-color: rgba(255,0,85,0.2);"></div>
+        </section>
+
+        <!-- Disk Card -->
+        <section class="card disk-card">
+            <div class="card-header">
+                <h2>ARMAZENAMENTO</h2>
+            </div>
+            <div class="disk-list" id="disk-list">
+                <!-- Disks dynamically populated -->
+            </div>
+        </section>
+
+        <!-- Network Card -->
+        <section class="card net-card">
+            <div class="card-header">
+                <h2>TRÁFEGO DE REDE</h2>
+            </div>
+            <div class="net-stats">
+                <div class="net-direction">
+                    <div class="icon down">↓</div>
+                    <div class="info">
+                        <span class="label">DOWNLOAD</span>
+                        <span class="value" id="net-down">-- MB/s</span>
+                    </div>
+                </div>
+                <div class="net-direction">
+                    <div class="icon up">↑</div>
+                    <div class="info">
+                        <span class="label">UPLOAD</span>
+                        <span class="value" id="net-up">-- MB/s</span>
+                    </div>
+                </div>
+            </div>
+            <div class="net-total">
+                Total de conexões ativas: <span id="net-conn">--</span>
+            </div>
+    </main>
+
+    <script src="/static/script.js"></script>
+</body>
+</html>
