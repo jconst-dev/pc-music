@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Callable, Iterable
 
-from hardware_pulse.config import TelemetryIntervals
+from hardware_pulse.config import TelemetryIntervals, TelemetryPlatformOptions
 from hardware_pulse.telemetry.collectors import default_collectors
 from hardware_pulse.telemetry.collectors.base import (
     CollectorBatch,
@@ -38,6 +38,7 @@ class TelemetrySampler:
         self,
         intervals: TelemetryIntervals | None = None,
         *,
+        platform_options: TelemetryPlatformOptions | None = None,
         collectors: Iterable[tuple[MetricCollector, float | None]] | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -64,6 +65,7 @@ class TelemetrySampler:
             raise ValueError("error_log_interval_seconds deve ser finito e não negativo.")
 
         self.intervals = intervals or TelemetryIntervals()
+        self.platform_options = platform_options or TelemetryPlatformOptions()
         self.clock = clock
         self.wall_clock = wall_clock
         self.history_capacity = history_capacity
@@ -71,7 +73,11 @@ class TelemetrySampler:
         self.join_timeout_seconds = join_timeout_seconds
         self.error_log_interval_seconds = error_log_interval_seconds
         self.environment = self._detect_environment()
-        tasks = tuple(collectors) if collectors is not None else default_collectors(self.intervals)
+        tasks = (
+            tuple(collectors)
+            if collectors is not None
+            else default_collectors(self.intervals, self.platform_options)
+        )
         names = [collector.name for collector, _ in tasks]
         if len(names) != len(set(names)):
             raise ValueError("Cada coletor precisa ter nome único.")

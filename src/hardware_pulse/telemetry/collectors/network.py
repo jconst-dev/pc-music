@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import psutil
 
 from hardware_pulse.telemetry.collectors.base import BaseCollector, CollectorBatch
 from hardware_pulse.telemetry.collectors.counters import CounterBaselines
-from hardware_pulse.telemetry.models import MetricKind, MetricStatus
+from hardware_pulse.telemetry.models import MeasurementScope, MetricKind, MetricStatus
 
 COUNTERS = {
     "bytes_recv": ("bytes_received", "bytes/s"),
@@ -26,9 +27,17 @@ COUNTERS = {
 class NetworkCollector(BaseCollector):
     name = "network"
 
-    def __init__(self, provider: Any = psutil) -> None:
+    def __init__(
+        self,
+        provider: Any = psutil,
+        *,
+        aggregate_interface: str | None = None,
+        sys_net_root: Path = Path("/sys/class/net"),
+    ) -> None:
         super().__init__(interval_seconds=0.25)
         self.provider = provider
+        self.aggregate_interface = aggregate_interface
+        self.sys_net_root = Path(sys_net_root)
         self._baselines = CounterBaselines()
         self._aggregate_baselines = CounterBaselines()
         self._aggregate_device_id: str | None = None
@@ -172,6 +181,13 @@ class NetworkCollector(BaseCollector):
                     ),
                 )
             )
+            kind, kind_status, kind_message = self._interface_kind(device_id)
+            samples.append(self.metric(
+                "network.interface.kind", kind, "category", MetricKind.INVENTORY,
+                kind_status, now, wall_time, device_id=device_id,
+                source="linux.sysfs.net_class", measurement_scope=MeasurementScope.DEVICE,
+                message=kind_message,
+            ))
 
         capability_status = MetricStatus.AVAILABLE if counters else MetricStatus.UNAVAILABLE
         capability_message = None if counters else "Nenhuma interface visível neste namespace."
@@ -186,11 +202,19 @@ class NetworkCollector(BaseCollector):
         including virtual and bridge interfaces, so the sum can double-count
         traffic. Deriving from exactly one visible interface avoids that case.
         """
-        if interfaces is None or len(interfaces) != 1:
+        selected = None
+        if interfaces is not None:
+            if self.aggregate_interface is not None:
+                selected = interfaces.get(self.aggregate_interface)
+            elif len(interfaces) == 1:
+                selected = next(iter(interfaces.items()))
+        if interfaces is None or selected is None:
             self._aggregate_baselines.retain_devices(set())
             self._aggregate_device_id = None
             if interfaces is None:
                 message = "Agregado indisponível porque a leitura por interface falhou."
+            elif self.aggregate_interface is not None:
+                message = "A interface agregada configurada não está visível neste namespace."
             elif not interfaces:
                 message = "Agregado indisponível: nenhuma interface visível."
             else:
@@ -224,7 +248,10 @@ class NetworkCollector(BaseCollector):
                 )
             ]
 
-        interface, raw = next(iter(interfaces.items()))
+        if self.aggregate_interface is not None:
+            interface, raw = self.aggregate_interface, selected
+        else:
+            interface, raw = selected
         device_id = str(interface)
         if device_id != self._aggregate_device_id:
             self._aggregate_baselines.retain_devices(set())
@@ -262,6 +289,8 @@ class NetworkCollector(BaseCollector):
                     metric_status,
                     now,
                     wall_time,
+                    measurement_scope=MeasurementScope.DEVICE,
+                    derivation=self._aggregate_derivation(device_id),
                     message=None if valid else "Contador de interface ausente ou inválido.",
                 )
             )
@@ -298,10 +327,42 @@ class NetworkCollector(BaseCollector):
                     metric_status,
                     now,
                     wall_time,
+                    measurement_scope=MeasurementScope.DEVICE,
+                    window_seconds=rates.window_seconds if rates is not None else None,
+                    derivation=self._aggregate_derivation(device_id),
                     message=rate_message,
                 )
             )
         return samples
+
+    def _aggregate_derivation(self, device_id: str) -> str:
+        selection = (
+            "selected by configuration"
+            if self.aggregate_interface
+            else "only interface visible"
+        )
+        return f"alias of {device_id} ({selection})"
+
+    def _interface_kind(self, interface: str) -> tuple[str | None, MetricStatus, str | None]:
+        try:
+            interface_type = int(
+                (self.sys_net_root / interface / "type").read_text(encoding="ascii").strip()
+            )
+        except FileNotFoundError:
+            return None, MetricStatus.UNAVAILABLE, "Metadados sysfs da interface indisponíveis."
+        except (OSError, ValueError):
+            return None, MetricStatus.ERROR, "Metadados sysfs da interface inválidos."
+        if interface_type == 772:  # ARPHRD_LOOPBACK
+            return "loopback", MetricStatus.AVAILABLE, None
+        try:
+            device_backed = (self.sys_net_root / interface / "device").exists()
+        except OSError:
+            device_backed = False
+        return (
+            "device_backed" if device_backed else "virtual_or_unknown",
+            MetricStatus.AVAILABLE,
+            None,
+        )
 
     def _unavailable_removed(self, removed: set[str], now: float, wall_time: datetime):
         samples = []
@@ -337,18 +398,24 @@ class NetworkCollector(BaseCollector):
                         ),
                     )
                 )
-            for name, unit in (("is_up", "boolean"), ("speed_mbps", "Mbps")):
+            for name, unit in (
+                ("is_up", "boolean"),
+                ("speed_mbps", "Mbps"),
+                ("kind", "category"),
+            ):
                 samples.append(
                     self.metric(
                         f"network.interface.{name}",
                         None,
                         unit,
-                        MetricKind.GAUGE,
+                        MetricKind.INVENTORY if name != "is_up" else MetricKind.GAUGE,
                         MetricStatus.UNAVAILABLE,
                         now,
                         wall_time,
                         device_id=device_id,
                         message="Interface removida ou não visível.",
+                        source="linux.sysfs.net_class" if name == "kind" else None,
+                        measurement_scope=MeasurementScope.DEVICE if name == "kind" else None,
                     )
                 )
         return samples

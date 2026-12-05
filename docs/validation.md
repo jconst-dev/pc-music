@@ -209,4 +209,103 @@ O teste do endpoint em processo confirmou que `/api/stats` lê o snapshot public
 | Testes e verificações de qualidade | **Atendido com ressalva** | 131 passed; um teste de socket ignorado por bloqueio do sandbox; lock, Ruff e whitespace aprovados. |
 | Windows nativo, GPU com leituras, áudio real e socket HTTP neste sandbox | **Pendente** | Dependem de ambientes/dispositivos não disponíveis ou permissão de socket; não foram substituídos por simulação. |
 
-Esta entrega conclui somente a Fase 3. A implementação não foi commitada; a Fase 4 aguarda aprovação explícita.
+No registro original da Fase 3, a implementação ainda não estava commitada e a Fase 4 aguardava aprovação. **Atualização:** após autorização do usuário, a Fase 3 foi registrada em `848fb43` no branch `feat/platform-counters`; a Fase 4 foi autorizada e registrada no mesmo branch, conforme a seção seguinte.
+
+---
+
+## Fase 4 — contadores avançados de hardware
+
+**Data:** 2026-12-05
+
+**Ambiente:** Ubuntu 24.04.3 em WSL2, kernel `6.6.87.2-microsoft-standard-WSL2`, x86-64, CPython 3.12.3. UID 1000, `CapEff=0`, `perf_event_paranoid=2`. CPU reportada pelo guest: AMD Ryzen 7 5700G with Radeon Graphics, família 25/modelo 80/stepping 0. Esses campos são inventário do guest, não verificação do hardware físico.
+
+### Fontes consultadas e provedor implementado
+
+Antes da implementação foram consultadas fontes oficiais do kernel Linux para PSI, `perf_event_open` e estatísticas de I/O; da Microsoft para PDH, nomes de contadores em inglês e permissões de ETW; e de NVIDIA, AMD e Intel para NVML, AMD SMI/ADLX, Intel Level Zero, AMD uProf, Intel PCM e interfaces de energia. URLs e decisões estão em [platform-capabilities.md](platform-capabilities.md).
+
+Nesta fase foram integrados ao sampler `linux_pressure`, `linux_diskstats`, `linux_perf` opt-in, classificação/seleção de interface, latências médias derivadas, inventário guest de CPU/DRM e CLI headless `hardware-pulse-diagnostics`. Sem dependência ou driver novo; `pyproject.toml` registra o entry point. `uv.lock` não foi alterado. O compositor, scheduler, teoria musical e áudio não foram modificados.
+
+### Probes reais
+
+`./.venv/bin/python -m hardware_pulse.diagnostics --duration 5 --advanced --compact` foi executado sem áudio. O JSON real de saída reportou os três provedores Linux como `AVAILABLE`. Entre as leituras observadas estavam PSI CPU `some avg10=0.0%`, `Committed_AS=5.239.808.000 bytes`, profundidade média de fila do guest, `perf.thread.cycles=6.761.333`, `perf.thread.instructions=12.899.022`, `IPC=2,2526`, razão de cache misses `17,1489%` e cobertura do grupo de cycles/instructions de 100%. As razões são derivadas de contadores da thread `linux_perf` na mesma janela, não do processo/computador. PSI totalizou leituras do arquivo do kernel; nenhum valor sintético foi usado. Os números variam entre execuções e documentam somente esse probe de cinco segundos.
+
+O probe real confirma que `/proc/pressure`, `/proc/meminfo`, `/proc/diskstats` e eventos genéricos user-mode `perf_event_open` estão acessíveis no guest. A PMU abrange só a thread worker; `perf_event_paranoid=2` permaneceu inalterado. Não foi executado `perf`, não houve `sudo`, acesso raw a MSR, driver, sessão ETW, alteração de segurança ou stress test. `/sys/class/drm` não mostrou `cardN`; `/dev/dxg` e `/dev/kfd` ausentes; `powercap`/`hwmon` sem entradas. Logo nenhum contador GPU, potência, temperatura, fan ou bandwidth física foi demonstrado.
+
+### Comparação de 60 segundos
+
+As duas execuções usaram APIs reais do sistema, sem carga artificial. “Basic” desabilitou PSI/diskstats/perf avançados; “advanced” habilitou os três. CPU do sistema foi amostrada aproximadamente uma vez por segundo. Duração de coletor foi lida do gauge do sampler por um observador de 1 s, portanto é uma amostra parcial dessas durações, não todas as chamadas; a frequência vem da contagem completa do sampler.
+
+| Observação | Básica, 60,018 s | Avançada, 60,024 s |
+|---|---:|---:|
+| CPU do sistema média / p95 observado / máxima | 1,46% / 4,4% / 10,0% | 1,518% / 5,4% / 13,0% |
+| RSS inicial / pico / final | 20.185.088 / 37.748.736 / 37.748.736 bytes | 20.054.016 / 37.224.448 / 37.224.448 bytes |
+| Threads observadas inicial / máximo / final | 12 / 12 / 10 | 13 / 13 / 13 |
+| Workers do sampler ativos antes do shutdown | 9 | 12 |
+| Índice de métricas / limite | 484 / 4096 | 583 / 4096 |
+| Histórico / limite | 600 / 600 snapshots | 600 / 600 snapshots |
+| Frequência CPU / memória / rede / storage I/O | 4,015 / 2,016 / 4,015 / 4,015 Hz | 4,015 / 2,016 / 4,015 / 4,015 Hz |
+| Frequência PSI / diskstats / perf | desabilitados; uma publicação de estado | 0,516 / 1,016 / 1,016 Hz |
+| Falhas / deadlines perdidos de todos os coletores | 0 / 0 | 0 / 0 |
+| Snapshot mais velho durante amostragem do observador | 0,246 s | 0,248 s |
+
+Nas durações amostradas pelo observador, CPU teve média/p95/máximo de 6,79/8,24/9,75 ms na execução básica (59 leituras observadas) e 7,88/11,80/17,50 ms na avançada (59); PSI avançada teve 1,48/6,10/7,98 ms (30 leituras), diskstats 0,80/1,25/2,19 ms (55) e perf 0,187/0,290/0,456 ms (55). Foram publicados respectivamente 241, 121, 241 e 241 samples de CPU/memória/rede/storage nas duas execuções; PSI/diskstats/perf publicaram 31/61/61 samples na execução avançada. As durações acima são as capturadas pelo observador de 1 s e incluem intervalo representativo parcial.
+
+O RSS subiu de cerca de 20 MB para um pico de 37,7 MB na execução básica e 37,2 MB na avançada durante o primeiro minuto. Isso é uma observação curta; não é prova de vazamento ou de estabilidade de longo prazo. O estado medido atingiu os limites configurados de histórico (600) e permaneceu abaixo do limite de chaves métricas (4096).
+
+### Sessão integrada prolongada
+
+O perfil `integrated` durou **1.800,120 s** com os três provedores avançados habilitados, `ComposerEngine`, `CompositionSequencer` e `MusicalScheduler` ativos. A fonte de telemetria foi o sistema real no escopo `wsl_guest`; não houve stress test nem áudio inicializado. O sink de notas não produz som; serviu somente para observar despacho do scheduler. Os dados foram gravados em `/tmp/pcmusic-fase4-integrated-30m.json`.
+
+| Observação | Resultado |
+|---|---:|
+| CPU visível ao guest, média / p95 / máximo | 1,583% / 4,9% / 15,7% |
+| CPU do processo em um núcleo, média / p95 / máximo | 4,370% / 6,0% / 9,5% (1.645 amostras distintas do coletor) |
+| RSS inicial | 20.316.160 bytes |
+| RSS no ponto de 300 s | 38.141.952 bytes |
+| RSS máximo e final | 39.845.888 bytes, pico em 1.688 s |
+| RSS médio nos últimos 300 s | 39.726.176 bytes |
+| Threads do processo, inicial / máximo / final observado | 15 / 15 / 15 |
+| Histórico / capacidade; chaves de métrica / limite | 600 / 600; 583 / 4096 |
+| Idade do snapshot, média / p95 / máxima | 19,4 / 37,9 / 247,4 ms |
+| Falhas / deadlines perdidos entre todos os 14 coletores | 0 / 0 |
+| Frequência CPU / RAM / rede / storage I/O / GPU | 4 / 2 / 4 / 4 / 2 Hz |
+| Frequência PSI / diskstats / perf | 0,5 / 1 / 1 Hz |
+| Frequência processo / sensores / bateria / capacidade de disco | 1 / 0,5 / 0,2 / 0,033 Hz |
+| Passos musicais agendados / pulados | 9.601 / 0 |
+| Note-on/off despachados / descartados por atraso | 16.900 / 0 |
+| Atraso de despacho do scheduler, p95 / máximo | 1,339 / 36,615 ms |
+
+O observador de 1 s recolheu amostras de duração dos workers, não todas as chamadas. Nas amostras observadas: CPU 9,11/17,03/44,13 ms (média/p95/máximo, 1.799 leituras); memória 5,91/13,85/63,68 ms (1.800); rede 5,93/14,38/67,59 ms (1.800); storage I/O 4,01/12,12/62,81 ms (1.800); PSI 3,27/8,78/37,08 ms (900); diskstats 1,36/4,10/31,13 ms (1.654); perf 0,382/1,076/31,12 ms (1.659). A frequência foi calculada das contagens completas, excluindo a publicação inicial, divididas pela duração. Frequências e CPU são as visíveis ao guest.
+
+O RSS subiu cerca de 17,8 MB até o ponto de cinco minutos; o máximo de toda a sessão ficou cerca de 1,7 MB acima desse checkpoint. A média do último intervalo de cinco minutos ficou cerca de 120 kB abaixo do máximo global. Junto do histórico limitado a 600 snapshots, 583 chaves abaixo do limite de 4096 e contagem de threads sem crescimento, isso não mostra crescimento ilimitado nesta sessão. Não é prova contra vazamento de longo prazo: há somente um checkpoint intermediário de RSS. Uma verificação curta separada iniciou e encerrou o sampler e confirmou zero workers restantes após shutdown.
+
+A métrica mais antiga no observador foi `memory.dimm_count`, com 1.799 s, mas seu estado era `UNAVAILABLE` e o valor era `null`; não representa dado antigo apresentado como medição disponível. Inventário estático disponível possui prazo explícito de expiração de 10.800 s; `TelemetrySampler.get_snapshot()` muda `AVAILABLE` para `STALE` após esse limite, e o compositor F3 só consome fontes `AVAILABLE`. Métricas rápidas usam prazos derivados de seus intervalos. A validade de um inventário parado além do prazo ainda precisa ser reavaliada em sessão superior a três horas.
+
+O impacto musical foi observado somente no scheduler com sink sem áudio: p95 de despacho 1,339 ms, máximo 36,615 ms, zero passos pulados e zero note-ons descartados. Isso não mede latência de dispositivo/backend de áudio e não valida reprodução musical real.
+
+### Testes e verificações da Fase 4
+
+Os testes adicionados cobrem parser PSI/meminfo, CPU `full` unsupported, memória comprometida, diskstats warmup/reset/fórmula/janela, parser/id de grupos perf, permissão negada, desligamento/default perf off, interface explícita, classificação, DRM vazio versus GPU observada em fixture, opções de configuração e import de diagnóstico sem módulos de áudio. Fixtures sintéticas existem apenas nos testes. A suíte existente também verifica expiração de uma amostra após o prazo.
+
+`./.venv/bin/python -m hardware_pulse.diagnostics --duration 5 --advanced --compact` também foi repetido após a sessão longa. PSI, committed memory, diskstats e perf ficaram `AVAILABLE`; leituras desta repetição incluíram PSI CPU some avg10 de 0%, `Committed_AS=5.164.400.640 bytes`, profundidade de fila `sdd=0,0640`, ciclos `7.633.535`, instruções `12.888.866`, IPC `1,9543`, miss ratio `15,4189%` e cobertura de grupo de 100%. A janela de IPC/miss ratio foi aproximadamente 1 s e pertence à thread `linux_perf`. O levantamento de rede neste probe só expôs `lo`, classificada como loopback; o agregado foi um alias de `lo` com contador/taxa zero nessa leitura. Um levantamento estático anterior viu `eth0` e `lo`, então a interface disponível variou entre observações. Não foi validado tráfego de uma interface física.
+
+**Critérios de aceite da Fase 4:**
+
+| Critério | Estado | Evidência/limite |
+|---|---|---|
+| Matriz de capabilities com fonte, semântica, unidade, permissões, custo, compatibilidade e limitação | Atendido | `docs/platform-capabilities.md`; Windows nativo e hardware GPU seguem sem validação real. |
+| PSI, memória committed, fila de disco e perf opcional usando fontes reais | Atendido neste WSL2 | Probes de 5 s, perfis de 60 s e sessão integrada de 30 min; perf escopa somente sua própria thread. |
+| Estados de indisponibilidade e ausência não convertida em zero | Atendido | GPU, bateria, sensores e RAM inventory permanecem `UNAVAILABLE`/`null`; `cpu.full` é `UNSUPPORTED`. |
+| Janela, unidade, origem, escopo e fórmula para dados derivados | Atendido | Metadados em `MetricSample`, JSON da API e seção de telemetria avançada. |
+| Provedores avançados independentes e sampler com buffer/histórico limitado | Atendido | Perfis completos sem falhas/deadlines; 600/600 snapshots, 583/4096 chaves. |
+| Idade de métricas expira no consumo | Atendido no código e teste | Snapshot promove valor vencido a `STALE`; inventário estático expira em 10.800 s. Uma sessão real acima de três horas não foi executada. |
+| Casos automatizados solicitados para fontes e falhas multiplataforma | Parcial | Há cobertura Linux de parser, warmup/reset, permissões, razão com denominador zero, interface, GPU ausente e import headless; PDH/ETW/AMD/Intel, wraparound conhecido e certos caminhos de handle/isolamento continuam sem implementação ou teste. |
+| Nenhuma alteração musical, áudio/DSP, ou telemetria sintética no runtime | Atendido | Mudanças limitadas à observabilidade, CLI headless, dashboard e documentação; o benchmark usou OS real e sink sem áudio. |
+| Compatibilidade Windows, PDH, ETW, GPU avançada AMD/Intel e sensores/energia validados | Pendente | Este ambiente é WSL2 Linux sem dispositivo GPU/sensores; PDH/ETW foram documentados, não implementados. |
+| Comparação com hardware NVIDIA/AMD/Intel suportado e tráfego de interface física | Pendente | Nenhum dispositivo ou interface física foi comprovado neste guest. |
+| Teste HTTP com socket real | Pendente por sandbox | O teste segue ignorado devido a `Operation not permitted` ao abrir socket. |
+| `uv sync --locked` e `uv lock --check` | Não executados | `uv` não está no `PATH`; o binário temporário em `/tmp` não foi executado por falta de procedência verificada. Nenhuma dependência mudou e `uv.lock` permanece intocado. |
+
+`./.venv/bin/pytest -q`: **145 passed, 1 skipped**, em 1,49 s. O teste `tests/test_api.py:174` foi ignorado porque o sandbox retornou `Operation not permitted` ao abrir socket local. A execução reportou um `DeprecationWarning` de `opentelemetry._logs` vindo do pacote FastAPI instalado. `./.venv/bin/ruff check .` e `git diff --check` passaram. `uv sync --locked`/`uv lock --check` não foram executados: `uv` não está no `PATH`, e o binário temporário encontrado em `/tmp` não foi executado sem procedência verificada. Não houve alteração de dependências; `uv.lock` permanece intocado.
+
+O trabalho da Fase 4 foi registrado no branch `feat/platform-counters`. Esta documentação registra a validação executada nesta fase; o estado de integração remota é acompanhado pelo Pull Request.

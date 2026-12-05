@@ -236,6 +236,8 @@ header {
 .stat-item span:last-child { text-align: right; overflow-wrap: anywhere; }
 .stats-list { margin: 0.5rem 0; }
 .card h3 { margin: 1.25rem 0 0.5rem; font-size: 0.75rem; color: var(--text-secondary); }
+.advanced-card { grid-column: 1 / -1; }
+.advanced-note { margin: -0.75rem 0 1rem; color: var(--text-secondary); font-size: 0.8rem; }
 
 /* Network */
 .net-stats {

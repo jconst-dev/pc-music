@@ -34,7 +34,9 @@ def create_app(
         ) from exc
 
     settings = config or AppConfig.from_env()
-    telemetry = monitor or TelemetrySampler(settings.telemetry_intervals)
+    telemetry = monitor or TelemetrySampler(
+        settings.telemetry_intervals, platform_options=settings.telemetry_platform
+    )
     if not WEB_DIRECTORY.is_dir():
         raise RuntimeError(f"Arquivos web do pacote não encontrados: {WEB_DIRECTORY}")
 

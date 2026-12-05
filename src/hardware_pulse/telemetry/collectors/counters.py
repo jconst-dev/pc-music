@@ -13,6 +13,7 @@ class RateResult:
     rates: dict[str, float] | None
     status: MetricStatus
     message: str | None = None
+    window_seconds: float | None = None
 
 
 class CounterBaselines:
@@ -48,6 +49,7 @@ class CounterBaselines:
         return RateResult(
             {name: (value - previous_counters[name]) / elapsed for name, value in counters.items()},
             MetricStatus.AVAILABLE,
+            window_seconds=elapsed,
         )
 
     def retain_devices(self, current_devices: set[str]) -> set[str]:
@@ -55,3 +57,6 @@ class CounterBaselines:
         for device_id in removed:
             self._previous.pop(device_id, None)
         return removed
+
+    def discard_device(self, device_id: str) -> None:
+        self._previous.pop(device_id, None)
