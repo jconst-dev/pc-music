@@ -37,6 +37,14 @@ class TelemetryScope(StrEnum):
     UNKNOWN = "unknown"
 
 
+class MeasurementScope(StrEnum):
+    SYSTEM = "system"
+    PROCESS = "process"
+    THREAD = "thread"
+    DEVICE = "device"
+    CPU = "cpu"
+
+
 @dataclass(frozen=True, slots=True)
 class EnvironmentInfo:
     os_name: str
@@ -71,6 +79,9 @@ class MetricSample:
     device_id: str | None = None
     message: str | None = None
     stale_after_seconds: float | None = None
+    measurement_scope: MeasurementScope | None = None
+    window_seconds: float | None = None
+    derivation: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -83,6 +94,10 @@ class MetricSample:
             raise ValueError("kind e status precisam usar os enums definidos.")
         if not isinstance(self.scope, TelemetryScope):
             raise ValueError("scope precisa ser TelemetryScope.")
+        if self.measurement_scope is not None and not isinstance(
+            self.measurement_scope, MeasurementScope
+        ):
+            raise ValueError("measurement_scope precisa ser MeasurementScope ou None.")
         if (
             isinstance(self.timestamp_monotonic, bool)
             or not isinstance(self.timestamp_monotonic, (int, float))
@@ -102,6 +117,15 @@ class MetricSample:
             raise ValueError("device_id precisa ser texto não vazio ou None.")
         if self.message is not None and not isinstance(self.message, str):
             raise ValueError("message precisa ser texto ou None.")
+        if self.window_seconds is not None and (
+            isinstance(self.window_seconds, bool)
+            or not isinstance(self.window_seconds, (int, float))
+            or not math.isfinite(self.window_seconds)
+            or self.window_seconds <= 0
+        ):
+            raise ValueError("window_seconds deve ser finito e positivo ou None.")
+        if self.derivation is not None and not isinstance(self.derivation, str):
+            raise ValueError("derivation precisa ser texto ou None.")
         if (
             self.status
             in {
@@ -151,6 +175,11 @@ class MetricSample:
             "timestamp_monotonic": self.timestamp_monotonic,
             "timestamp_utc": self.timestamp_utc.astimezone(timezone.utc).isoformat(),
             "scope": self.scope.value,
+            "measurement_scope": (
+                self.measurement_scope.value if self.measurement_scope is not None else None
+            ),
+            "window_seconds": self.window_seconds,
+            "derivation": self.derivation,
             "device_id": self.device_id,
             "age_seconds": self.age_seconds(now_monotonic),
             "message": self.message,

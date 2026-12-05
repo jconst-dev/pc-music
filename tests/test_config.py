@@ -2,7 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from hardware_pulse.config import AppConfig, ConfigurationError, TelemetryIntervals
+from hardware_pulse.config import (
+    AppConfig,
+    ConfigurationError,
+    TelemetryIntervals,
+    TelemetryPlatformOptions,
+)
 
 
 def test_default_configuration_uses_loopback_and_existing_music_settings() -> None:
@@ -60,6 +65,31 @@ def test_telemetry_intervals_have_per_category_defaults_and_legacy_override() ->
 def test_telemetry_intervals_reject_non_finite_and_out_of_range_values(value) -> None:
     with pytest.raises(ConfigurationError):
         TelemetryIntervals(cpu_seconds=value)
+
+
+def test_advanced_telemetry_options_are_configurable_and_optional() -> None:
+    config = AppConfig.from_env(
+        {
+            "PC_MUSIC_TELEMETRY_LINUX_PRESSURE_ENABLED": "false",
+            "PC_MUSIC_TELEMETRY_LINUX_DISKSTATS_INTERVAL": "2.5",
+            "PC_MUSIC_TELEMETRY_LINUX_PERF_ENABLED": "yes",
+            "PC_MUSIC_TELEMETRY_LINUX_PERF_INTERVAL": "1.5",
+            "PC_MUSIC_TELEMETRY_NETWORK_AGGREGATE_INTERFACE": " lo ",
+        }
+    )
+    assert config.telemetry_platform.linux_pressure_enabled is False
+    assert config.telemetry_platform.linux_diskstats_seconds == 2.5
+    assert config.telemetry_platform.linux_perf_enabled is True
+    assert config.telemetry_platform.linux_perf_seconds == 1.5
+    assert config.telemetry_platform.network_aggregate_interface == "lo"
+    assert TelemetryPlatformOptions().linux_perf_enabled is False
+
+
+def test_invalid_advanced_telemetry_options_are_rejected() -> None:
+    with pytest.raises(ConfigurationError):
+        AppConfig.from_env({"PC_MUSIC_TELEMETRY_LINUX_PERF_ENABLED": "sometimes"})
+    with pytest.raises(ConfigurationError):
+        TelemetryPlatformOptions(linux_pressure_seconds=0.01)
 
 
 def test_relative_resource_path_is_independent_of_current_directory(

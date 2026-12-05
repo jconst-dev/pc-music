@@ -91,6 +91,13 @@ As variáveis de ambiente reconhecidas são:
 | `PC_MUSIC_TELEMETRY_BATTERY_INTERVAL` | `5.0` | Intervalo da bateria. |
 | `PC_MUSIC_TELEMETRY_STORAGE_CAPACITY_INTERVAL` | `30.0` | Intervalo de capacidade dos volumes. |
 | `PC_MUSIC_TELEMETRY_INTERVAL` | sem valor | Compatibilidade: se definido, aplica o intervalo a cada categoria que não tenha uma variável específica. |
+| `PC_MUSIC_TELEMETRY_LINUX_PRESSURE_ENABLED` | `true` | Liga/desliga PSI e contabilidade de memória Linux; sem efeito em Windows. |
+| `PC_MUSIC_TELEMETRY_LINUX_PRESSURE_INTERVAL` | `2.0` | Intervalo PSI/mem commit em segundos; faixa 0.1 a 3600. |
+| `PC_MUSIC_TELEMETRY_LINUX_DISKSTATS_ENABLED` | `true` | Liga/desliga fila avançada `/proc/diskstats`; sem efeito em Windows. |
+| `PC_MUSIC_TELEMETRY_LINUX_DISKSTATS_INTERVAL` | `1.0` | Intervalo de diskstats em segundos; faixa 0.1 a 3600. |
+| `PC_MUSIC_TELEMETRY_LINUX_PERF_ENABLED` | `false` | Opt-in do grupo de eventos PMU/software user-mode no worker do sampler Linux. |
+| `PC_MUSIC_TELEMETRY_LINUX_PERF_INTERVAL` | `1.0` | Intervalo perf em segundos; faixa 0.1 a 3600. Não altera `perf_event_paranoid`. |
+| `PC_MUSIC_TELEMETRY_NETWORK_AGGREGATE_INTERFACE` | sem valor | Seleciona uma interface explícita para `network.aggregate.*`; mantém contadores individuais. |
 | `PC_MUSIC_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL`. |
 | `PC_MUSIC_BPM` | `80` | 1 a 300; valor musical legado. |
 | `PC_MUSIC_RESOURCE_ROOT` | diretório do pacote | Base estável para caminhos relativos; não depende do CWD. |
@@ -107,5 +114,9 @@ Depois de instalar as dependências e recursos nativos necessários, o servidor 
 
 - `uv run pytest`: testes headless, sem abrir dispositivos de áudio ou acessar sensores reais.
 - `uv run ruff check .`: lint.
+- `uv run hardware-pulse-diagnostics --duration 5`: snapshot headless JSON sem FluidSynth, SoundFont ou dispositivo de áudio.
+- `uv run hardware-pulse-diagnostics --duration 5 --advanced`: também opta pela tentativa Linux de `perf_event_open`; Windows PDH não é implementado nesta fase.
 - Se FluidSynth não carregar, confira a instalação nativa, a arquitetura 64 bits e `PC_MUSIC_NATIVE_LIBRARY_DIR` no Windows.
 - Se o áudio não inicializar em WSL2, registre isso como limitação do ambiente; não substitua por áudio ou telemetria simulados.
+
+Para validação manual em Windows nativo, compare o JSON de `hardware-pulse-diagnostics` com Performance Monitor durante a mesma janela e anote Windows build, hardware, instâncias, unidades, primeiras amostras e permissões. O provedor PDH não está implementado ainda; o diagnóstico não valida contadores PDH. O procedimento completo está em [platform-capabilities.md](platform-capabilities.md).

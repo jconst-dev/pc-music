@@ -50,6 +50,48 @@ class TelemetryIntervals:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class TelemetryPlatformOptions:
+    """Optional sources whose availability and overhead depend on the platform."""
+
+    linux_pressure_enabled: bool = True
+    linux_pressure_seconds: float = 2.0
+    linux_diskstats_enabled: bool = True
+    linux_diskstats_seconds: float = 1.0
+    linux_perf_enabled: bool = False
+    linux_perf_seconds: float = 1.0
+    network_aggregate_interface: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "linux_pressure_enabled",
+            "linux_diskstats_enabled",
+            "linux_perf_enabled",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise ConfigurationError(f"{name} precisa ser booleano.")
+        for name in (
+            "linux_pressure_seconds",
+            "linux_diskstats_seconds",
+            "linux_perf_seconds",
+        ):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0.1 <= value <= 3600
+            ):
+                raise ConfigurationError(f"{name} deve estar entre 0.1 e 3600 s.")
+        selected_interface = self.network_aggregate_interface
+        if selected_interface is not None and (
+            not isinstance(selected_interface, str) or not selected_interface.strip()
+        ):
+            raise ConfigurationError("A interface agregada precisa ser texto não vazio ou None.")
+        if selected_interface is not None:
+            object.__setattr__(self, "network_aggregate_interface", selected_interface.strip())
+
+
 def _resolve_path(value: str | Path | None, root: Path) -> Path | None:
     if value is None or str(value).strip() == "":
         return None
@@ -80,6 +122,7 @@ class AppConfig:
     buffer_size: int = 512
     telemetry_interval_seconds: float = 1.0
     telemetry_intervals: TelemetryIntervals = TelemetryIntervals()
+    telemetry_platform: TelemetryPlatformOptions = TelemetryPlatformOptions()
     logging_level: str = "INFO"
     music: MusicConfig = MusicConfig()
     resource_root: Path = Path(__file__).resolve().parent
@@ -102,6 +145,8 @@ class AppConfig:
             raise ConfigurationError("PC_MUSIC_TELEMETRY_INTERVAL deve estar entre 0.05 e 60 s.")
         if not isinstance(self.telemetry_intervals, TelemetryIntervals):
             raise ConfigurationError("telemetry_intervals precisa ser TelemetryIntervals.")
+        if not isinstance(self.telemetry_platform, TelemetryPlatformOptions):
+            raise ConfigurationError("telemetry_platform precisa ser TelemetryPlatformOptions.")
         allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.logging_level.upper() not in allowed_levels:
             message = "PC_MUSIC_LOG_LEVEL deve ser DEBUG, INFO, WARNING, ERROR ou CRITICAL."
@@ -160,6 +205,33 @@ class AppConfig:
                     for attribute, suffix in telemetry_names.items()
                 }
             )
+            telemetry_platform = TelemetryPlatformOptions(
+                linux_pressure_enabled=_parse_bool(
+                    values.get("PC_MUSIC_TELEMETRY_LINUX_PRESSURE_ENABLED", "true"),
+                    "PC_MUSIC_TELEMETRY_LINUX_PRESSURE_ENABLED",
+                ),
+                linux_pressure_seconds=float(
+                    values.get("PC_MUSIC_TELEMETRY_LINUX_PRESSURE_INTERVAL", "2.0")
+                ),
+                linux_diskstats_enabled=_parse_bool(
+                    values.get("PC_MUSIC_TELEMETRY_LINUX_DISKSTATS_ENABLED", "true"),
+                    "PC_MUSIC_TELEMETRY_LINUX_DISKSTATS_ENABLED",
+                ),
+                linux_diskstats_seconds=float(
+                    values.get("PC_MUSIC_TELEMETRY_LINUX_DISKSTATS_INTERVAL", "1.0")
+                ),
+                linux_perf_enabled=_parse_bool(
+                    values.get("PC_MUSIC_TELEMETRY_LINUX_PERF_ENABLED", "false"),
+                    "PC_MUSIC_TELEMETRY_LINUX_PERF_ENABLED",
+                ),
+                linux_perf_seconds=float(
+                    values.get("PC_MUSIC_TELEMETRY_LINUX_PERF_INTERVAL", "1.0")
+                ),
+                network_aggregate_interface=(
+                    values.get("PC_MUSIC_TELEMETRY_NETWORK_AGGREGATE_INTERFACE") or ""
+                ).strip()
+                or None,
+            )
         except ValueError as exc:
             raise ConfigurationError(f"Configuração numérica inválida: {exc}") from exc
 
@@ -174,7 +246,17 @@ class AppConfig:
             buffer_size=buffer_size,
             telemetry_interval_seconds=telemetry_interval,
             telemetry_intervals=telemetry_intervals,
+            telemetry_platform=telemetry_platform,
             logging_level=values.get("PC_MUSIC_LOG_LEVEL", "INFO").strip().upper(),
             music=MusicConfig(bpm=bpm),
             resource_root=root,
         )
+
+
+def _parse_bool(value: str, name: str) -> bool:
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigurationError(f"{name} precisa ser true/false, yes/no, on/off ou 1/0.")

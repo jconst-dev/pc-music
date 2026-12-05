@@ -312,6 +312,9 @@ def test_storage_io_calculates_per_device_rates_and_removal_states() -> None:
     assert find(first, "storage.device.read_bytes_rate", "sda").status == MetricStatus.WARMING_UP
     assert find(second, "storage.device.read_bytes_rate", "sda").value == 100.0
     assert find(second, "storage.device.write_operations_rate", "sda").value == 1.0
+    latency = find(second, "storage.device.read_average_latency_ms", "sda")
+    assert latency.value == 5.0
+    assert latency.window_seconds == 2.0
     assert find(second, "storage.device.read_bytes_rate", "sdb").status == MetricStatus.WARMING_UP
     assert find(third, "storage.device.read_bytes", "sda").status == MetricStatus.UNAVAILABLE
     assert all(sample.device_id != "ram0" for sample in first.samples)

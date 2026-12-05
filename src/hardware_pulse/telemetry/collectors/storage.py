@@ -9,7 +9,7 @@ import psutil
 
 from hardware_pulse.telemetry.collectors.base import BaseCollector, CollectorBatch
 from hardware_pulse.telemetry.collectors.counters import CounterBaselines
-from hardware_pulse.telemetry.models import MetricKind, MetricStatus
+from hardware_pulse.telemetry.models import MeasurementScope, MetricKind, MetricStatus
 
 IO_FIELDS = {
     "read_bytes": ("read_bytes", "bytes", "bytes/s"),
@@ -112,6 +112,35 @@ class StorageIOCollector(BaseCollector):
                         message=message,
                     )
                 )
+            for operation_name, time_name, latency_name in (
+                ("read_count", "read_time", "read_average_latency_ms"),
+                ("write_count", "write_time", "write_average_latency_ms"),
+            ):
+                if operation_name not in counters or time_name not in counters:
+                    latency_status = MetricStatus.UNSUPPORTED
+                    latency_value = None
+                    latency_message = "Contadores base para latência não expostos."
+                elif rates.rates is None:
+                    latency_status = rates.status
+                    latency_value = None
+                    latency_message = rates.message
+                elif rates.rates[operation_name] <= 0:
+                    latency_status = MetricStatus.UNAVAILABLE
+                    latency_value = None
+                    latency_message = "Nenhuma operação completada no intervalo."
+                else:
+                    latency_status = MetricStatus.AVAILABLE
+                    latency_value = rates.rates[time_name] / rates.rates[operation_name]
+                    latency_message = None
+                samples.append(self.metric(
+                    f"storage.device.{latency_name}", latency_value, "milliseconds/op",
+                    MetricKind.GAUGE, latency_status, now, wall_time, device_id=device_id,
+                    source="psutil.disk_io_counters",
+                    measurement_scope=MeasurementScope.DEVICE,
+                    window_seconds=rates.window_seconds,
+                    derivation=f"delta({time_name}_ms) / delta({operation_name})",
+                    message=latency_message,
+                ))
 
         capability_status = MetricStatus.AVAILABLE if disks else MetricStatus.UNAVAILABLE
         message = None if disks else "Nenhum dispositivo de bloco visível."

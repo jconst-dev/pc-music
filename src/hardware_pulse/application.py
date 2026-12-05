@@ -216,7 +216,9 @@ def main(config: AppConfig | None = None) -> None:
         level=settings.logging_level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    monitor = TelemetrySampler(settings.telemetry_intervals)
+    monitor = TelemetrySampler(
+        settings.telemetry_intervals, platform_options=settings.telemetry_platform
+    )
     audio: AudioEngine | None = None
     runtime: ApplicationRuntime | None = None
 

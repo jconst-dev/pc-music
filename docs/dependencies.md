@@ -19,6 +19,12 @@ SCAMP não é dependência do projeto. Ele só era importado para localizar `Mer
 
 O projeto não declara uma licença própria. Nenhuma licença foi criada ou presumida. Licenças das dependências são informações dos respectivos distribuidores e devem ser incluídas em uma futura revisão de redistribuição, não como licença geral do PC Music.
 
+### Provedores avançados da Fase 4
+
+Não foi adicionada dependência Python ou nativa. PSI, `/proc/diskstats`, `/proc/meminfo`, `platform`, `ctypes`, `os`, `struct` e `threading` usam a biblioteca padrão e interfaces do kernel Linux. O módulo `fcntl` é importado dentro do provedor perf em Linux e não é carregado durante import em Windows. `perf_event_open` só inicia quando explicitamente habilitado. O lockfile permanece inalterado.
+
+PDH, ETW, AMD ADLX/SMI, Intel Level Zero Sysman, Intel PCM e AMD uProf foram avaliados como fontes possíveis, mas não foram adicionados como dependências ou binários: exigem plataforma/hardware/driver ou permissões não verificadas aqui. A matriz, licenças e limitações por provedor estão em [platform-capabilities.md](platform-capabilities.md). Nenhum driver, ferramenta de monitoramento, biblioteca proprietária ou pacote foi instalado nesta fase.
+
 ## Resolução e instalação reproduzível
 
 - `requires-python` fixa a plataforma validada como candidata: Python 3.12 (`>=3.12,<3.13`). PyPI declara suporte a 3.12 para FastAPI, Uvicorn, pyFluidSynth, Pedalboard, Pytest e psutil; isso confirma compatibilidade declarada por upstream, não execução real em Windows.

@@ -10,6 +10,7 @@ from typing import Protocol
 from hardware_pulse.telemetry.models import (
     CollectorCapability,
     EnvironmentInfo,
+    MeasurementScope,
     MetricKind,
     MetricSample,
     MetricStatus,
@@ -78,6 +79,9 @@ class BaseCollector:
         device_id: str | None = None,
         message: str | None = None,
         source: str | None = None,
+        measurement_scope: MeasurementScope | None = None,
+        window_seconds: float | None = None,
+        derivation: str | None = None,
     ) -> MetricSample:
         if isinstance(value, float) and not math.isfinite(value):
             status = MetricStatus.ERROR
@@ -96,6 +100,9 @@ class BaseCollector:
             device_id=device_id,
             message=message,
             stale_after_seconds=self.interval_seconds * self.stale_after_multiplier,
+            measurement_scope=measurement_scope,
+            window_seconds=window_seconds,
+            derivation=derivation,
         )
 
     def capability(

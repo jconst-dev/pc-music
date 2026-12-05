@@ -24,6 +24,7 @@ telemetry-advanced = [
 
 [project.scripts]
 hardware-pulse = "hardware_pulse.application:main"
+hardware-pulse-diagnostics = "hardware_pulse.diagnostics:main"
 
 [dependency-groups]
 dev = [

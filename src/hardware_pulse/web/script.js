@@ -110,6 +110,7 @@ function updateUI(data) {
     updateBattery(index);
     updateEnvironment(index, snapshot);
     updateMusic(data.music);
+    updateAdvancedTelemetry(snapshot);
 }
 
 function updateCpu(index) {
@@ -117,7 +118,8 @@ function updateCpu(index) {
     text('cpu-total', formatPercent(total));
     const logical = getMetric(index, 'cpu.logical_core_count');
     const physical = getMetric(index, 'cpu.physical_core_count');
-    text('cpu-model', `Núcleos lógicos: ${formatMetric(logical)} | físicos: ${formatMetric(physical)}`);
+    const model = getMetric(index, 'system.cpu.model');
+    text('cpu-model', `${formatMetric(model)} | núcleos lógicos: ${formatMetric(logical)} | físicos: ${formatMetric(physical)}`);
     text('cpu-context', formatCounterRate(getMetric(index, 'cpu.context_switches.per_second'), 'trocas/s'));
     text('cpu-interrupts', formatCounterRate(getMetric(index, 'cpu.interrupts.per_second'), 'interrupções/s'));
     renderRows('cpu-details', [
@@ -230,9 +232,10 @@ function updateNetwork(index, snapshot) {
     const interfaceIds = listDeviceIds(index, '','network.interface.is_up');
     const rows = interfaceIds.map((deviceId) => {
         const state = formatMetric(getMetric(index, 'network.interface.is_up', deviceId));
+        const kind = formatMetric(getMetric(index, 'network.interface.kind', deviceId));
         const receive = formatRate(getMetric(index, 'network.interface.bytes_received_rate', deviceId));
         const send = formatRate(getMetric(index, 'network.interface.bytes_sent_rate', deviceId));
-        return [`${deviceId} · ativa: ${state}`, `recebida ${receive} | enviada ${send}`];
+        return [`${deviceId} · ${kind} · ativa: ${state}`, `recebida ${receive} | enviada ${send}`];
     });
     renderRows('network-interfaces', rows.length ? rows : [['Interfaces', 'indisponíveis neste escopo']]);
 }
@@ -267,6 +270,8 @@ function updateEnvironment(index, snapshot) {
         ['Sistema', formatMetric(getMetric(index, 'system.os.name'))],
         ['Versão', formatMetric(getMetric(index, 'system.os.release'))],
         ['Arquitetura', formatMetric(getMetric(index, 'system.architecture'))],
+        ['Fabricante reportado da CPU', formatMetric(getMetric(index, 'system.cpu.vendor_id'))],
+        ['GPU visível neste ambiente', formatMetric(getMetric(index, 'system.gpu.visible_count'))],
         ['Escopo', snapshot.environment.scope],
         ['Python', formatMetric(getMetric(index, 'system.python.version'))],
     ]);
@@ -277,6 +282,32 @@ function updateEnvironment(index, snapshot) {
         ['Threads', formatMetric(getMetric(index, 'process.thread_count'))],
         ['Uptime do coletor', formatMetric(getMetric(index, 'process.uptime_seconds'), (value) => `${Number(value).toFixed(0)} s`)],
     ]);
+}
+
+function updateAdvancedTelemetry(snapshot) {
+    const samples = (snapshot.metrics || [])
+        .filter((sample) => {
+            const name = sample.name;
+            return name.startsWith('memory.commit.')
+                || /^linux\.pressure\.(cpu\.some|memory\.(some|full)|io\.(some|full))\.avg10_percent$/.test(name)
+                || name === 'storage.linux.average_queue_depth'
+                || name.endsWith('_average_latency_ms')
+                || name === 'network.interface.kind'
+                || /^perf\.thread\.(cycles|instructions|ipc|cache_references|cache_misses|cache_miss_ratio_percent|branch_instructions|branch_misses|branch_miss_ratio_percent|task_clock_ns|major_page_faults|context_switches)$/.test(name)
+                || /^perf\.thread\.group\..*\.coverage_percent$/.test(name);
+        })
+        .sort((left, right) => left.name.localeCompare(right.name));
+    const rows = samples.map((sample) => {
+        const value = formatMetric(sample, (raw) => String(raw));
+        const unit = sample.status === 'AVAILABLE' || sample.status === 'STALE'
+            ? ` ${sample.unit}` : '';
+        const source = sample.source || 'origem desconhecida';
+        const scope = sample.measurement_scope || sample.scope || 'escopo desconhecido';
+        const window = sample.window_seconds ? ` · janela ${Number(sample.window_seconds).toFixed(2)} s` : '';
+        const device = sample.device_id ? ` · ${sample.device_id}` : '';
+        return [sample.name, `${value}${unit} · ${source} · ${scope}${device}${window}`];
+    });
+    renderRows('advanced-telemetry', rows.length ? rows : [['Métricas avançadas', 'aguardando snapshot']]);
 }
 
 function updateMusic(music) {
