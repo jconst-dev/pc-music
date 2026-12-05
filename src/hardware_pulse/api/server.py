@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ def create_app(
 ) -> Any:
     """Build the API explicitly so package imports do not require audio devices."""
     try:
-        from fastapi import FastAPI
+        from fastapi import FastAPI, HTTPException
         from fastapi.responses import HTMLResponse
         from fastapi.staticfiles import StaticFiles
     except ImportError as exc:
@@ -53,20 +54,46 @@ def create_app(
             active_monitor = app.state.monitor
             active_composer = app.state.composer
             stats = active_monitor.get_detailed_stats()
-            chord = getattr(active_composer, "current_chord", None)
-            if active_composer is not None and chord is not None:
-                stats["music"] = {
-                    "state": active_composer.state,
-                    "chord": chord,
-                    "tension": active_composer.tension,
-                    "bpm": active_composer.bpm,
-                }
+            if not isinstance(stats, dict):
+                raise TypeError("O coletor não retornou um objeto de métricas.")
+            if active_composer is not None:
+                get_snapshot = getattr(active_composer, "get_state_snapshot", None)
+                if get_snapshot is None:
+                    raise TypeError("O compositor não oferece snapshot coerente do estado.")
+                stats["music"] = asdict(get_snapshot())
             return stats
         except Exception as exc:
             logger.exception("Falha ao atender /api/stats.")
-            return {"error": str(exc)}
+            raise HTTPException(
+                status_code=503,
+                detail="Estado do sistema temporariamente indisponível.",
+            ) from exc
 
     return app
+
+
+def create_server(
+    engine: AudioBackend,
+    composer: CompositionEngine,
+    monitor: TelemetryCollector,
+    config: AppConfig,
+    *,
+    app: Any | None = None,
+) -> Any:
+    try:
+        import uvicorn
+    except ImportError as exc:
+        message = "Uvicorn não está instalado. Instale as dependências principais."
+        raise RuntimeError(message) from exc
+
+    return uvicorn.Server(
+        uvicorn.Config(
+            app or create_app(engine, composer, monitor, config),
+            host=config.host,
+            port=config.port,
+            log_level=config.logging_level.lower(),
+        )
+    )
 
 
 def run_server(
@@ -77,15 +104,4 @@ def run_server(
     *,
     app: Any | None = None,
 ) -> None:
-    try:
-        import uvicorn
-    except ImportError as exc:
-        message = "Uvicorn não está instalado. Instale as dependências principais."
-        raise RuntimeError(message) from exc
-
-    uvicorn.run(
-        app or create_app(engine, composer, monitor, config),
-        host=config.host,
-        port=config.port,
-        log_level=config.logging_level.lower(),
-    )
+    create_server(engine, composer, monitor, config, app=app).run()

@@ -5,13 +5,12 @@ from __future__ import annotations
 import importlib
 import logging
 import os
-import random
-import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from hardware_pulse.config import AppConfig
+from hardware_pulse.music.events import CHANNEL_FOR_INSTRUMENT
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +66,8 @@ class AudioEngine:
         self.board: Any | None = None
         self._sfid: int | None = None
         self._dll_directory_handle: Any | None = None
+        self._shutdown = False
+        self.instruments = CHANNEL_FOR_INSTRUMENT.copy()
 
         if self.config.soundfont_path is None:
             raise AudioInitializationError(
@@ -100,7 +101,6 @@ class AudioEngine:
                 message = f"FluidSynth não conseguiu carregar o SoundFont {soundfont}."
                 raise AudioInitializationError(message)
 
-            self.instruments = {"keys": 0, "pad": 1, "bass": 2, "lead": 3, "drums": 9}
             self.fs.program_select(0, self._sfid, 0, 4)
             self.fs.program_select(1, self._sfid, 0, 89)
             self.fs.program_select(2, self._sfid, 0, 35)
@@ -125,19 +125,41 @@ class AudioEngine:
             raise AudioInitializationError(f"Falha ao inicializar áudio: {exc}") from exc
 
     def play_note(self, inst_name: str, note: int, velocity: int) -> None:
-        if self.fs is None:
+        if self.fs is None or self._shutdown:
             raise AudioInitializationError("O backend FluidSynth não está inicializado.")
-        time.sleep(random.uniform(0.001, 0.010))
-        if inst_name == "keys":
-            time.sleep(0.02)
-        channel = self.instruments.get(inst_name, 0)
+        channel = self._channel_for(inst_name)
+        self._validate_midi_value("pitch", note, allow_zero=True)
+        self._validate_midi_value("velocity", velocity, allow_zero=False)
         self.fs.noteon(channel, note, velocity)
 
     def stop_note(self, inst_name: str, note: int) -> None:
-        if self.fs is None:
+        if self.fs is None or self._shutdown:
             raise AudioInitializationError("O backend FluidSynth não está inicializado.")
-        channel = self.instruments.get(inst_name, 0)
+        channel = self._channel_for(inst_name)
+        self._validate_midi_value("pitch", note, allow_zero=True)
         self.fs.noteoff(channel, note)
+
+    def all_notes_off(self) -> None:
+        """Send MIDI CC 123 on each explicitly assigned channel as an emergency release."""
+        if self.fs is None:
+            return
+        for channel in sorted(set(self.instruments.values())):
+            self.fs.cc(channel, 123, 0)
+
+    def _channel_for(self, instrument: str) -> int:
+        try:
+            channel = self.instruments[instrument]
+        except KeyError as exc:
+            raise ValueError(f"Instrumento MIDI desconhecido: {instrument}") from exc
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError(f"Canal MIDI inválido para {instrument}: {channel}")
+        return channel
+
+    @staticmethod
+    def _validate_midi_value(name: str, value: int, *, allow_zero: bool) -> None:
+        minimum = 0 if allow_zero else 1
+        if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= 127:
+            raise ValueError(f"{name} deve ser um inteiro MIDI entre {minimum} e 127.")
 
     def update_effects(self, tension: float, state: str) -> None:
         if self.board is None:
@@ -149,7 +171,14 @@ class AudioEngine:
         self.board[4].wet_level = min(0.6, 0.15 + (tension / 250))
 
     def shutdown(self) -> None:
+        if self._shutdown:
+            return
+        self._shutdown = True
         if self.fs is not None:
+            try:
+                self.all_notes_off()
+            except Exception:
+                logger.debug("Falha no all-notes-off durante shutdown.", exc_info=True)
             try:
                 self.fs.delete()
             except Exception:
