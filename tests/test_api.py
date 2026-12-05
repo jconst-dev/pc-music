@@ -4,6 +4,7 @@ import json
 import socket
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -12,23 +13,42 @@ from fastapi import HTTPException
 from hardware_pulse.api.server import create_app
 from hardware_pulse.config import AppConfig
 from hardware_pulse.music.composer_engine import ComposerEngine, CompositionSnapshot
+from hardware_pulse.telemetry.collectors.system import detect_environment
+from hardware_pulse.telemetry.models import TelemetrySnapshot
 
 
 class StubMonitor:
-    def __init__(self, result=None, error=None) -> None:
-        self.result = result if result is not None else {"cpu": {"total_percent": 0}}
+    def __init__(self, error=None, snapshot_id=1) -> None:
         self.error = error
+        self.snapshot_calls = 0
+        self.collection_calls = 0
+        self.starts = 0
+        self.shutdowns = 0
+        self.clock = time.monotonic
+        self.snapshot = TelemetrySnapshot(
+            snapshot_id,
+            self.clock(),
+            datetime.now(timezone.utc),
+            detect_environment(),
+            (),
+            (),
+        )
 
     def start(self) -> None:
-        pass
+        self.starts += 1
 
-    def get_detailed_stats(self) -> dict:
+    def get_snapshot(self) -> TelemetrySnapshot:
+        self.snapshot_calls += 1
         if self.error is not None:
             raise self.error
-        return dict(self.result)
+        return self.snapshot
+
+    def collect(self, *_args, **_kwargs):
+        self.collection_calls += 1
+        raise AssertionError("A rota HTTP não pode iniciar uma coleta.")
 
     def shutdown(self) -> None:
-        pass
+        self.shutdowns += 1
 
 
 def stats_endpoint(app):
@@ -40,7 +60,8 @@ def test_api_defaults_to_loopback() -> None:
 
     assert app.state.config.host == "127.0.0.1"
     assert app.state.config.port == 8321
-    assert app.state.monitor._nvml is None
+    assert app.state.monitor.started is False
+    assert app.state.monitor.get_snapshot().snapshot_id == 0
 
 
 def test_api_includes_initial_coherent_composition_snapshot() -> None:
@@ -52,6 +73,8 @@ def test_api_includes_initial_coherent_composition_snapshot() -> None:
     assert result["music"]["current_chord"] == "Cmaj9"
     assert result["music"]["steps_emitted"] == 0
     assert result["music"]["bpm"] == 80
+    assert result["initialized"] is True
+    assert result["telemetry"]["metrics"] == []
 
 
 def test_api_uses_one_snapshot_instead_of_reading_mutable_composer_fields() -> None:
@@ -78,12 +101,56 @@ def test_api_uses_one_snapshot_instead_of_reading_mutable_composer_fields() -> N
         def __getattr__(self, name):
             raise AssertionError(f"API leu estado mutável campo a campo: {name}")
 
-    app = create_app(composer=SnapshotOnlyComposer(), monitor=StubMonitor(), config=AppConfig())
+    monitor = StubMonitor()
+    app = create_app(composer=SnapshotOnlyComposer(), monitor=monitor, config=AppConfig())
 
     result = asyncio.run(stats_endpoint(app)())
 
     assert result["music"]["current_chord"] == "Dm9"
     assert result["music"]["tension"] == 32.5
+    assert monitor.snapshot_calls == 1
+
+
+def test_repeated_api_reads_do_not_call_collector_or_multiply_sampling() -> None:
+    monitor = StubMonitor(snapshot_id=0)
+    app = create_app(monitor=monitor, config=AppConfig())
+    endpoint = stats_endpoint(app)
+
+    results = [asyncio.run(endpoint()) for _ in range(10)]
+
+    assert all(result["initialized"] is False for result in results)
+    assert monitor.snapshot_calls == 10
+    assert monitor.collection_calls == 0
+
+
+def test_api_lifespan_owns_sampler_start_and_shutdown() -> None:
+    monitor = StubMonitor(snapshot_id=0)
+    app = create_app(monitor=monitor, config=AppConfig())
+
+    async def run_lifespan():
+        async with app.router.lifespan_context(app):
+            assert monitor.starts == 1
+            assert monitor.shutdowns == 0
+
+    asyncio.run(run_lifespan())
+
+    assert monitor.shutdowns == 1
+
+
+def test_api_lifespan_uses_current_monitor_reference() -> None:
+    original_monitor = StubMonitor(snapshot_id=0)
+    current_monitor = StubMonitor(snapshot_id=0)
+    app = create_app(monitor=original_monitor, config=AppConfig())
+    app.state.monitor = current_monitor
+
+    async def run_lifespan():
+        async with app.router.lifespan_context(app):
+            assert current_monitor.starts == 1
+
+    asyncio.run(run_lifespan())
+
+    assert current_monitor.shutdowns == 1
+    assert original_monitor.starts == 0
 
 
 def test_api_returns_http_503_for_collector_failure() -> None:
@@ -109,7 +176,7 @@ def test_loopback_uvicorn_server_shuts_down_without_orphan_thread() -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     config = AppConfig(port=port)
-    monitor = StubMonitor({"status": "test-only"})
+    monitor = StubMonitor(snapshot_id=0)
     composer = ComposerEngine(seed=1)
     app = create_app(composer=composer, monitor=monitor, config=config)
     server = create_server(None, composer, monitor, config, app=app)

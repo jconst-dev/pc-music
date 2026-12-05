@@ -10,7 +10,7 @@ if str(_SOURCE_ROOT) not in sys.path:
 from hardware_pulse.api.server import create_app  # noqa: E402
 from hardware_pulse.api.server import run_server as _run_server  # noqa: E402
 from hardware_pulse.config import AppConfig  # noqa: E402
-from hardware_pulse.telemetry.system_monitor import SystemMonitor  # noqa: E402
+from hardware_pulse.telemetry.sampler import TelemetrySampler  # noqa: E402
 
 app = create_app()
 engine_ref = None
@@ -23,7 +23,7 @@ def run_server(engine, composer, monitor=None, config=None):
     engine_ref = engine
     composer_ref = composer
     settings = config or AppConfig.from_env()
-    telemetry = monitor or SystemMonitor()
+    telemetry = monitor or TelemetrySampler(settings.telemetry_intervals)
     app.state.engine = engine
     app.state.composer = composer
     app.state.monitor = telemetry

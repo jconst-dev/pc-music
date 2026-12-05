@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import logging
+import time
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from hardware_pulse.config import AppConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
-from hardware_pulse.telemetry.system_monitor import SystemMonitor
+from hardware_pulse.telemetry.sampler import TelemetrySampler
 
 logger = logging.getLogger(__name__)
 WEB_DIRECTORY = Path(__file__).resolve().parents[1] / "web"
@@ -32,11 +34,20 @@ def create_app(
         ) from exc
 
     settings = config or AppConfig.from_env()
-    telemetry = monitor or SystemMonitor()
+    telemetry = monitor or TelemetrySampler(settings.telemetry_intervals)
     if not WEB_DIRECTORY.is_dir():
         raise RuntimeError(f"Arquivos web do pacote não encontrados: {WEB_DIRECTORY}")
 
-    app = FastAPI(title="Hardware Pulse", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(app_instance):
+        active_monitor = app_instance.state.monitor
+        try:
+            active_monitor.start()
+            yield
+        finally:
+            active_monitor.shutdown()
+
+    app = FastAPI(title="Hardware Pulse", version="0.1.0", lifespan=lifespan)
     app.state.engine = engine
     app.state.composer = composer
     app.state.monitor = telemetry
@@ -53,15 +64,21 @@ def create_app(
         try:
             active_monitor = app.state.monitor
             active_composer = app.state.composer
-            stats = active_monitor.get_detailed_stats()
-            if not isinstance(stats, dict):
-                raise TypeError("O coletor não retornou um objeto de métricas.")
+            get_snapshot = getattr(active_monitor, "get_snapshot", None)
+            if get_snapshot is None:
+                raise TypeError("O sampler não oferece snapshots imutáveis de telemetria.")
+            snapshot = get_snapshot()
+            now_monotonic = getattr(active_monitor, "clock", time.monotonic)()
+            result = {
+                "initialized": snapshot.snapshot_id > 0,
+                "telemetry": snapshot.to_dict(now_monotonic),
+            }
             if active_composer is not None:
-                get_snapshot = getattr(active_composer, "get_state_snapshot", None)
-                if get_snapshot is None:
+                get_composition_snapshot = getattr(active_composer, "get_state_snapshot", None)
+                if get_composition_snapshot is None:
                     raise TypeError("O compositor não oferece snapshot coerente do estado.")
-                stats["music"] = asdict(get_snapshot())
-            return stats
+                result["music"] = asdict(get_composition_snapshot())
+            return result
         except Exception as exc:
             logger.exception("Falha ao atender /api/stats.")
             raise HTTPException(

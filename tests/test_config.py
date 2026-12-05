@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from hardware_pulse.config import AppConfig, ConfigurationError
+from hardware_pulse.config import AppConfig, ConfigurationError, TelemetryIntervals
 
 
 def test_default_configuration_uses_loopback_and_existing_music_settings() -> None:
@@ -35,6 +35,31 @@ def test_invalid_settings_are_rejected(setting: str, value: str) -> None:
 def test_non_numeric_setting_has_clear_error() -> None:
     with pytest.raises(ConfigurationError, match="numérica inválida"):
         AppConfig.from_env({"PC_MUSIC_PORT": "abc"})
+
+
+def test_telemetry_intervals_have_per_category_defaults_and_legacy_override() -> None:
+    defaults = AppConfig().telemetry_intervals
+    assert defaults.cpu_seconds == 0.25
+    assert defaults.memory_seconds == 0.5
+    assert defaults.storage_capacity_seconds == 30.0
+
+    config = AppConfig.from_env(
+        {
+            "PC_MUSIC_TELEMETRY_INTERVAL": "0.75",
+            "PC_MUSIC_TELEMETRY_CPU_INTERVAL": "0.1",
+        }
+    )
+    assert config.telemetry_intervals.cpu_seconds == 0.1
+    assert config.telemetry_intervals.memory_seconds == 0.75
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), True, 0.01, 4000],
+)
+def test_telemetry_intervals_reject_non_finite_and_out_of_range_values(value) -> None:
+    with pytest.raises(ConfigurationError):
+        TelemetryIntervals(cpu_seconds=value)
 
 
 def test_relative_resource_path_is_independent_of_current_directory(

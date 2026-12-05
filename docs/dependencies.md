@@ -8,7 +8,7 @@ O `pyproject.toml` é o manifesto. As faixas declaram compatibilidade; `uv.lock`
 |---|---|---|---|
 | Principal | FastAPI `>=0.115,<1` | API HTTP usada pelo dashboard | PyPI declara Python 3.12; MIT. |
 | Principal | Uvicorn `>=0.34,<1` | Servidor da API | PyPI declara Python 3.12; BSD-3-Clause. O extra `standard` não foi incluído. |
-| Principal | psutil `>=7,<8` | Telemetria agregada disponível no legado | PyPI declara Python `>=3.6`; BSD-3-Clause. |
+| Principal | psutil `>=7,<8` | Fonte principal dos coletores independentes de CPU, memória, rede, disco, processo, sensores e bateria | PyPI declara Python `>=3.6`; BSD-3-Clause. |
 | `audio` | pyFluidSynth `>=1.4,<2` | Binding Python para a biblioteca nativa | PyPI declara Python 3.12; LGPL-2.1-or-later. Não inclui o runtime FluidSynth. |
 | `audio` | Pedalboard `>=0.9,<1` | Efeitos já usados pelo legado | PyPI oferece wheels Windows/Linux e declara teste em Python 3.12; GPL-3.0. É opcional e pode ter implicações em redistribuições que o incluam. |
 | `telemetry-advanced` | nvidia-ml-py `>=13.590,<14` | Importa o módulo `pynvml` para sensores NVIDIA | Publicado pela NVIDIA; BSD. Requer driver/dispositivo compatível e não fornece suporte a GPU AMD/Intel. |

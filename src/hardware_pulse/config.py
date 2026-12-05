@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,43 @@ from typing import Mapping
 
 class ConfigurationError(ValueError):
     """Raised when an application setting is missing or invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class TelemetryIntervals:
+    cpu_seconds: float = 0.25
+    memory_seconds: float = 0.5
+    network_seconds: float = 0.25
+    storage_io_seconds: float = 0.25
+    gpu_seconds: float = 0.5
+    process_seconds: float = 1.0
+    sensors_seconds: float = 2.0
+    battery_seconds: float = 5.0
+    storage_capacity_seconds: float = 30.0
+
+    def __post_init__(self) -> None:
+        for name, value in self.as_dict().items():
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0.05 <= value <= 3600
+            ):
+                message = f"Intervalo de telemetria {name} deve estar entre 0.05 e 3600 s."
+                raise ConfigurationError(message)
+
+    def as_dict(self) -> dict[str, float]:
+        return {
+            "cpu": self.cpu_seconds,
+            "memory": self.memory_seconds,
+            "network": self.network_seconds,
+            "storage_io": self.storage_io_seconds,
+            "gpu": self.gpu_seconds,
+            "process": self.process_seconds,
+            "sensors": self.sensors_seconds,
+            "battery": self.battery_seconds,
+            "storage_capacity": self.storage_capacity_seconds,
+        }
 
 
 def _resolve_path(value: str | Path | None, root: Path) -> Path | None:
@@ -41,6 +79,7 @@ class AppConfig:
     sample_rate: int = 44100
     buffer_size: int = 512
     telemetry_interval_seconds: float = 1.0
+    telemetry_intervals: TelemetryIntervals = TelemetryIntervals()
     logging_level: str = "INFO"
     music: MusicConfig = MusicConfig()
     resource_root: Path = Path(__file__).resolve().parent
@@ -54,8 +93,15 @@ class AppConfig:
             raise ConfigurationError("PC_MUSIC_SAMPLE_RATE deve estar entre 8000 e 192000 Hz.")
         if not 64 <= self.buffer_size <= 8192:
             raise ConfigurationError("PC_MUSIC_BUFFER_SIZE deve estar entre 64 e 8192 frames.")
-        if not 0.05 <= self.telemetry_interval_seconds <= 60:
+        if (
+            isinstance(self.telemetry_interval_seconds, bool)
+            or not isinstance(self.telemetry_interval_seconds, (int, float))
+            or not math.isfinite(self.telemetry_interval_seconds)
+            or not 0.05 <= self.telemetry_interval_seconds <= 60
+        ):
             raise ConfigurationError("PC_MUSIC_TELEMETRY_INTERVAL deve estar entre 0.05 e 60 s.")
+        if not isinstance(self.telemetry_intervals, TelemetryIntervals):
+            raise ConfigurationError("telemetry_intervals precisa ser TelemetryIntervals.")
         allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.logging_level.upper() not in allowed_levels:
             message = "PC_MUSIC_LOG_LEVEL deve ser DEBUG, INFO, WARNING, ERROR ou CRITICAL."
@@ -89,6 +135,31 @@ class AppConfig:
             buffer_size = int(values.get("PC_MUSIC_BUFFER_SIZE", "512"))
             telemetry_interval = float(values.get("PC_MUSIC_TELEMETRY_INTERVAL", "1.0"))
             bpm = int(values.get("PC_MUSIC_BPM", "80"))
+            telemetry_names = {
+                "cpu_seconds": "CPU",
+                "memory_seconds": "MEMORY",
+                "network_seconds": "NETWORK",
+                "storage_io_seconds": "STORAGE_IO",
+                "gpu_seconds": "GPU",
+                "process_seconds": "PROCESS",
+                "sensors_seconds": "SENSORS",
+                "battery_seconds": "BATTERY",
+                "storage_capacity_seconds": "STORAGE_CAPACITY",
+            }
+            legacy_telemetry = values.get("PC_MUSIC_TELEMETRY_INTERVAL")
+            telemetry_intervals = TelemetryIntervals(
+                **{
+                    attribute: float(
+                        values.get(
+                            f"PC_MUSIC_TELEMETRY_{suffix}_INTERVAL",
+                            legacy_telemetry
+                            if legacy_telemetry is not None
+                            else str(getattr(TelemetryIntervals(), attribute)),
+                        )
+                    )
+                    for attribute, suffix in telemetry_names.items()
+                }
+            )
         except ValueError as exc:
             raise ConfigurationError(f"Configuração numérica inválida: {exc}") from exc
 
@@ -102,6 +173,7 @@ class AppConfig:
             sample_rate=sample_rate,
             buffer_size=buffer_size,
             telemetry_interval_seconds=telemetry_interval,
+            telemetry_intervals=telemetry_intervals,
             logging_level=values.get("PC_MUSIC_LOG_LEVEL", "INFO").strip().upper(),
             music=MusicConfig(bpm=bpm),
             resource_root=root,
