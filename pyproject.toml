@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=75,<83"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hardware-pulse"
+version = "0.1.0"
+description = "Composição procedural local orientada por telemetria agregada do computador."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "psutil>=7,<8",
+    "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+audio = [
+    "pedalboard>=0.9,<1",
+    "pyfluidsynth>=1.4,<2",
+]
+telemetry-advanced = [
+    "nvidia-ml-py>=13.590,<14",
+]
+
+[project.scripts]
+hardware-pulse = "hardware_pulse.application:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9,<10",
+    "ruff>=0.17,<0.18",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hardware_pulse = ["web/*.html", "web/*.js", "web/*.css"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.uv]
+required-version = "==0.13.13"
+package = true

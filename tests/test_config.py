@@ -1,0 +1,65 @@
+from pathlib import Path
+
+import pytest
+
+from hardware_pulse.config import AppConfig, ConfigurationError
+
+
+def test_default_configuration_uses_loopback_and_existing_music_settings() -> None:
+    config = AppConfig()
+
+    assert config.host == "127.0.0.1"
+    assert config.port == 8321
+    assert config.music.bpm == 80
+    assert config.sample_rate == 44100
+    assert config.buffer_size == 512
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("PC_MUSIC_PORT", "0"),
+        ("PC_MUSIC_PORT", "70000"),
+        ("PC_MUSIC_SAMPLE_RATE", "1000"),
+        ("PC_MUSIC_BUFFER_SIZE", "12"),
+        ("PC_MUSIC_TELEMETRY_INTERVAL", "0"),
+        ("PC_MUSIC_BPM", "400"),
+        ("PC_MUSIC_LOG_LEVEL", "TRACE"),
+    ],
+)
+def test_invalid_settings_are_rejected(setting: str, value: str) -> None:
+    with pytest.raises(ConfigurationError):
+        AppConfig.from_env({setting: value})
+
+
+def test_non_numeric_setting_has_clear_error() -> None:
+    with pytest.raises(ConfigurationError, match="numérica inválida"):
+        AppConfig.from_env({"PC_MUSIC_PORT": "abc"})
+
+
+def test_relative_resource_path_is_independent_of_current_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package_root = tmp_path / "package"
+    soundfont_directory = package_root / "assets"
+    soundfont_directory.mkdir(parents=True)
+    soundfont = soundfont_directory / "licensed.sf2"
+    soundfont.touch()
+    unrelated_directory = tmp_path / "elsewhere"
+    unrelated_directory.mkdir()
+    monkeypatch.chdir(unrelated_directory)
+
+    config = AppConfig.from_env(
+        {"PC_MUSIC_SOUNDFONT": "assets/licensed.sf2"},
+        package_dir=package_root,
+    )
+
+    assert config.soundfont_path == soundfont.resolve()
+
+
+def test_configured_missing_soundfont_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigurationError, match="SoundFont não encontrado"):
+        AppConfig.from_env(
+            {"PC_MUSIC_SOUNDFONT": "missing.sf2"},
+            package_dir=tmp_path,
+        )

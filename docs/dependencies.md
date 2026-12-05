@@ -1,0 +1,49 @@
+# Dependências, nativos e licenças
+
+## Dependências Python
+
+O `pyproject.toml` é o manifesto. As faixas declaram compatibilidade; `uv.lock` fixa a resolução transitive e os hashes das distribuições para instalação reproduzível com `uv sync --locked`.
+
+| Grupo | Dependência | Uso | Compatibilidade/licença consultada |
+|---|---|---|---|
+| Principal | FastAPI `>=0.115,<1` | API HTTP usada pelo dashboard | PyPI declara Python 3.12; MIT. |
+| Principal | Uvicorn `>=0.34,<1` | Servidor da API | PyPI declara Python 3.12; BSD-3-Clause. O extra `standard` não foi incluído. |
+| Principal | psutil `>=7,<8` | Telemetria agregada disponível no legado | PyPI declara Python `>=3.6`; BSD-3-Clause. |
+| `audio` | pyFluidSynth `>=1.4,<2` | Binding Python para a biblioteca nativa | PyPI declara Python 3.12; LGPL-2.1-or-later. Não inclui o runtime FluidSynth. |
+| `audio` | Pedalboard `>=0.9,<1` | Efeitos já usados pelo legado | PyPI oferece wheels Windows/Linux e declara teste em Python 3.12; GPL-3.0. É opcional e pode ter implicações em redistribuições que o incluam. |
+| `telemetry-advanced` | nvidia-ml-py `>=13.590,<14` | Importa o módulo `pynvml` para sensores NVIDIA | Publicado pela NVIDIA; BSD. Requer driver/dispositivo compatível e não fornece suporte a GPU AMD/Intel. |
+| Desenvolvimento | Pytest `>=9,<10` | Testes headless | PyPI declara Python 3.12; MIT. |
+| Desenvolvimento | Ruff `>=0.17,<0.18` | Lint | Ferramenta de desenvolvimento, não é dependência runtime. |
+
+SCAMP não é dependência do projeto. Ele só era importado para localizar `Merlin.sf2`; a configuração agora recebe um caminho explícito. Não se adicionou music21, NumPy diretamente, `sounddevice`, framework frontend ou outra biblioteca sem necessidade comprovada nesta fase.
+
+O projeto não declara uma licença própria. Nenhuma licença foi criada ou presumida. Licenças das dependências são informações dos respectivos distribuidores e devem ser incluídas em uma futura revisão de redistribuição, não como licença geral do PC Music.
+
+## Resolução e instalação reproduzível
+
+- `requires-python` fixa a plataforma validada como candidata: Python 3.12 (`>=3.12,<3.13`). PyPI declara suporte a 3.12 para FastAPI, Uvicorn, pyFluidSynth, Pedalboard, Pytest e psutil; isso confirma compatibilidade declarada por upstream, não execução real em Windows.
+- As dependências opcionais ficam em extras separados: `audio` e `telemetry-advanced`.
+- `uv.lock` registra versões e hashes da resolução. `uv sync --locked` verifica que o manifesto não mudou e não atualiza o lock durante instalação.
+- Os binários nativos do FluidSynth e o SoundFont não entram no lock Python. A instalação desses recursos é específica por plataforma e deve vir de distribuição identificada.
+
+## FluidSynth empacotado no repositório
+
+O cabeçalho `libs/fluidsynth/include/fluidsynth/version.h`, `fluidsynth.pc` e os arquivos CMake indicam versão **2.3.4**. `file` identifica o executável e as DLLs como PE32+ x86-64 para Windows. A configuração do pacote registra também um caminho de build `D:/a/1/a` e dependências MinGW.
+
+Isso identifica versão e arquitetura declaradas pelos arquivos, mas não comprova quem produziu os binários. Não há assinatura, atestado de build, checksum upstream coincidente nem arquivo de licença no conjunto inspecionado. Os hashes SHA-256 locais registrados no baseline só identificam as cópias atuais; não provam autenticidade. O código não os carrega por padrão e eles não foram executados.
+
+O projeto FluidSynth upstream publica o código sob LGPL-2.1-or-later e mantém releases oficiais. A release oficial da série 2.3.4 coincide com a versão indicada pelos headers, mas a origem exata dos artefatos locais continua **não verificada**. A página oficial lista atualmente a release 2.6.3. Para execução completa, instale uma distribuição oficial compatível e confirme sua arquitetura e material de licença. Não redistribua a pasta local antes de conferir origem e obrigações LGPL.
+
+Os arquivos estão preservados. Uma comparação somente de leitura dos 57 arquivos do ZIP com os caminhos correspondentes na árvore encontrou 15 correspondências byte a byte e 42 correspondências após normalizar CRLF/LF; não faltam arquivos nem há outras diferenças. O CRC interno do ZIP passou. Isso mostra que o ZIP é outra embalagem do conteúdo presente, mas não autentica a origem nem resolve a licença. Não foi feita exclusão. Proposta para aprovação: remover `fluidsynth.zip` e manter a árvore extraída, que já contém todos os arquivos correspondentes; manter também os binários nativos até resolver sua proveniência, ou removê-los em decisão explícita se não puderem ser validados.
+
+## SoundFont Merlin
+
+O repositório não contém `Merlin.sf2`; o legado espera encontrá-lo dentro do pacote SCAMP. A documentação oficial do SCAMP menciona uma SoundFont General MIDI incluída e o nome de configuração `Merlin.sf2`, mas a licença específica desse arquivo não ficou estabelecida nas fontes consultadas. O projeto SCAMP é GPL-3.0-only, outra razão para não adicionar a dependência apenas como localizador de asset.
+
+Não foi copiado nem instalado nenhum SoundFont. A aplicação agora exige que o usuário informe `PC_MUSIC_SOUNDFONT` para ativar áudio e explica o erro se não houver caminho. A seleção e a licença do banco ficam a cargo do usuário até haver um asset autorizado e aprovado para distribuição.
+
+## Arquivos rastreados candidatos a remoção
+
+- Quatro `__pycache__/*.cpython-314.pyc`: artefatos gerados, não necessários ao pacote, e ignorados daqui em diante. Proposta: remover do índice em revisão aprovada; não foram apagados nesta fase.
+- `fluidsynth.zip`: pacote redundante em relação a `libs/fluidsynth/` (15 arquivos idênticos e 42 com diferenças apenas de fim de linha). Proposta: remover o ZIP após aprovação; ele não foi apagado nesta fase.
+- `libs/fluidsynth/bin/libinstpatch-2.pdb`: símbolo de depuração sem uso no runtime Python aparente; manter até confirmar que não é necessário para investigar/provar a procedência do pacote.

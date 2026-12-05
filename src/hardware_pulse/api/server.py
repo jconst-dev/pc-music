@@ -1,0 +1,91 @@
+"""FastAPI adapter; imports no hardware backend during module import."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from hardware_pulse.config import AppConfig
+from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
+from hardware_pulse.telemetry.system_monitor import SystemMonitor
+
+logger = logging.getLogger(__name__)
+WEB_DIRECTORY = Path(__file__).resolve().parents[1] / "web"
+
+
+def create_app(
+    engine: AudioBackend | None = None,
+    composer: CompositionEngine | None = None,
+    monitor: TelemetryCollector | None = None,
+    config: AppConfig | None = None,
+) -> Any:
+    """Build the API explicitly so package imports do not require audio devices."""
+    try:
+        from fastapi import FastAPI
+        from fastapi.responses import HTMLResponse
+        from fastapi.staticfiles import StaticFiles
+    except ImportError as exc:
+        raise RuntimeError(
+            "FastAPI não está instalado. Instale as dependências principais do projeto."
+        ) from exc
+
+    settings = config or AppConfig.from_env()
+    telemetry = monitor or SystemMonitor()
+    if not WEB_DIRECTORY.is_dir():
+        raise RuntimeError(f"Arquivos web do pacote não encontrados: {WEB_DIRECTORY}")
+
+    app = FastAPI(title="Hardware Pulse", version="0.1.0")
+    app.state.engine = engine
+    app.state.composer = composer
+    app.state.monitor = telemetry
+    app.state.config = settings
+    app.mount("/static", StaticFiles(directory=str(WEB_DIRECTORY)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def read_index() -> HTMLResponse:
+        index_path = WEB_DIRECTORY / "index.html"
+        return HTMLResponse(content=index_path.read_text(encoding="utf-8"))
+
+    @app.get("/api/stats")
+    async def get_stats() -> dict[str, Any]:
+        try:
+            active_monitor = app.state.monitor
+            active_composer = app.state.composer
+            stats = active_monitor.get_detailed_stats()
+            chord = getattr(active_composer, "current_chord", None)
+            if active_composer is not None and chord is not None:
+                stats["music"] = {
+                    "state": active_composer.state,
+                    "chord": chord,
+                    "tension": active_composer.tension,
+                    "bpm": active_composer.bpm,
+                }
+            return stats
+        except Exception as exc:
+            logger.exception("Falha ao atender /api/stats.")
+            return {"error": str(exc)}
+
+    return app
+
+
+def run_server(
+    engine: AudioBackend,
+    composer: CompositionEngine,
+    monitor: TelemetryCollector,
+    config: AppConfig,
+    *,
+    app: Any | None = None,
+) -> None:
+    try:
+        import uvicorn
+    except ImportError as exc:
+        message = "Uvicorn não está instalado. Instale as dependências principais."
+        raise RuntimeError(message) from exc
+
+    uvicorn.run(
+        app or create_app(engine, composer, monitor, config),
+        host=config.host,
+        port=config.port,
+        log_level=config.logging_level.lower(),
+    )

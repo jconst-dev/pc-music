@@ -1,9 +1,10 @@
 // State management
-let cpuChart;
 let cpuHistory = Array(30).fill(0);
 let lastNetIO = null;
 let lastCpuStats = null;
 let lastUpdate = Date.now();
+let cpuCanvas;
+let cpuContext;
 
 async function fetchStats() {
     try {
@@ -34,8 +35,13 @@ function updateUI(data) {
         const dCtx = data.cpu.stats.ctx_switches - lastCpuStats.ctx_switches;
         const dInt = data.cpu.stats.interrupts - lastCpuStats.interrupts;
         const flow = (dCtx + dInt) / dt;
-        document.getElementById('cpu-flow').innerText = `${(flow / 1000).toFixed(1)}k Op/s`;
-        document.getElementById('cpu-flow-detail').innerText = `${Math.round(flow)} ops/sec`;
+        const hasCounters = Number.isFinite(flow) && flow >= 0;
+        document.getElementById('cpu-flow').innerText = hasCounters
+            ? `${(flow / 1000).toFixed(1)}k events/s`
+            : 'indisponível';
+        document.getElementById('cpu-flow-detail').innerText = hasCounters
+            ? `${Math.round(flow)} events/sec`
+            : 'indisponível';
         
         // Ajusta velocidade da animação baseada no fluxo
         const speed = Math.max(0.1, 2 - (flow / 500000)); 
@@ -57,10 +63,7 @@ function updateUI(data) {
     const circle = document.getElementById('ram-progress');
     circle.style.strokeDasharray = `${ram.percent}, 100`;
 
-    // Fluxo de RAM (Simulado por atividade)
-    document.getElementById('ram-flow-detail').innerText = `${(ram.percent * 0.8).toFixed(1)} GB/s (Estimado)`;
-    const ramSpeed = Math.max(0.1, 2 - (ram.percent / 50));
-    document.getElementById('ram-particle').style.animationDuration = `${ramSpeed}s`;
+    // O coletor atual não mede largura de banda da memória.
 
     // RAM Slots
     const slotsContainer = document.getElementById('ram-slots-container');
@@ -121,8 +124,12 @@ function updateUI(data) {
     if (lastNetIO) {
         const downSpeed = (net.bytes_recv - lastNetIO.bytes_recv) / 1024 / 1024;
         const upSpeed = (net.bytes_sent - lastNetIO.bytes_sent) / 1024 / 1024;
-        document.getElementById('net-down').innerText = `${downSpeed.toFixed(2)} MB/s`;
-        document.getElementById('net-up').innerText = `${upSpeed.toFixed(2)} MB/s`;
+        document.getElementById('net-down').innerText = Number.isFinite(downSpeed) && downSpeed >= 0
+            ? `${downSpeed.toFixed(2)} MB entre atualizações`
+            : 'indisponível (contador reiniciado)';
+        document.getElementById('net-up').innerText = Number.isFinite(upSpeed) && upSpeed >= 0
+            ? `${upSpeed.toFixed(2)} MB entre atualizações`
+            : 'indisponível (contador reiniciado)';
     }
     lastNetIO = net;
     document.getElementById('net-conn').innerText = data.network.connections_count;
@@ -131,7 +138,7 @@ function updateUI(data) {
 function updateCpuChart(value) {
     cpuHistory.push(value);
     cpuHistory.shift();
-    cpuChart.update();
+    drawCpuChart();
 }
 
 function updateCpuCores(cores) {
@@ -146,90 +153,64 @@ function updateCpuCores(cores) {
     });
 }
 
-// Initialize Chart.js
 function initChart() {
-    const ctx = document.getElementById('cpuChart').getContext('2d');
-    cpuChart = new Chart(ctx, {
-        type: 'line',
-        data: {
-            labels: Array(30).fill(''),
-            datasets: [{
-                label: 'CPU Usage',
-                data: cpuHistory,
-                borderColor: '#00f2ff',
-                backgroundColor: 'rgba(0, 242, 255, 0.1)',
-                borderWidth: 2,
-                fill: true,
-                tension: 0.4,
-                pointRadius: 0
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: { legend: { display: false } },
-            scales: {
-                x: { display: false },
-                y: {
-                    min: 0,
-                    max: 100,
-                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                    ticks: { display: false }
-                }
-            }
-        }
-    });
+    cpuCanvas = document.getElementById('cpuChart');
+    cpuContext = cpuCanvas.getContext('2d');
+    drawCpuChart();
 }
 
-// Binary Stream Logic
-function startBinaryStreams() {
-    const consoles = {
-        cpu: { el: document.getElementById('cpu-binary'), color: '#00ff88' },
-        ram: { el: document.getElementById('ram-binary'), color: '#7000ff' },
-        gpu: { el: document.getElementById('gpu-binary'), color: '#ff0055' }
-    };
+function drawCpuChart() {
+    if (!cpuCanvas || !cpuContext) return;
+    const bounds = cpuCanvas.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
 
-    Object.entries(consoles).forEach(([key, config]) => {
-        setInterval(() => {
-            const cpuTotal = parseFloat(document.getElementById('cpu-total').innerText) || 10;
-            const ramPercent = parseFloat(document.getElementById('ram-percent').innerText) || 10;
-            const gpuPercent = parseFloat(document.getElementById('gpu-util')?.innerText) || 10;
-            
-            // Determina velocidade baseada no componente
-            let speedFactor = 1;
-            if (key === 'cpu') speedFactor = cpuTotal;
-            else if (key === 'ram') speedFactor = ramPercent;
-            else if (key === 'gpu') speedFactor = gpuPercent;
+    const pixelRatio = window.devicePixelRatio || 1;
+    cpuCanvas.width = Math.round(bounds.width * pixelRatio);
+    cpuCanvas.height = Math.round(bounds.height * pixelRatio);
+    cpuContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    cpuContext.clearRect(0, 0, bounds.width, bounds.height);
 
-            const interval = Math.max(50, 1000 - (speedFactor * 10));
-            
-            // Só gera se o elemento estiver visível
-            if (config.el && config.el.offsetParent !== null) {
-                const line = document.createElement('div');
-                line.className = 'binary-line';
-                line.style.color = config.color;
-                
-                let binary = '';
-                for(let i = 0; i < 4; i++) {
-                    const byte = Math.floor(Math.random() * 256).toString(2).padStart(8, '0');
-                    binary += byte + ' ';
-                }
-                
-                line.innerHTML = `[${key.toUpperCase()}] ${binary}`;
-                config.el.appendChild(line);
-                
-                if (config.el.childNodes.length > 5) {
-                    config.el.removeChild(config.el.firstChild);
-                }
-            }
-        }, 150); // Tick base constante, mas com amostragem variável
+    cpuContext.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    cpuContext.lineWidth = 1;
+    [0.25, 0.5, 0.75].forEach((fraction) => {
+        const y = bounds.height * fraction;
+        cpuContext.beginPath();
+        cpuContext.moveTo(0, y);
+        cpuContext.lineTo(bounds.width, y);
+        cpuContext.stroke();
     });
+
+    const points = cpuHistory.map((value, index) => ({
+        x: (index / (cpuHistory.length - 1)) * bounds.width,
+        y: bounds.height - (Math.max(0, Math.min(100, value)) / 100) * bounds.height
+    }));
+    const fill = cpuContext.createLinearGradient(0, 0, 0, bounds.height);
+    fill.addColorStop(0, 'rgba(0, 242, 255, 0.2)');
+    fill.addColorStop(1, 'rgba(0, 242, 255, 0)');
+
+    cpuContext.beginPath();
+    cpuContext.moveTo(points[0].x, bounds.height);
+    points.forEach((point) => cpuContext.lineTo(point.x, point.y));
+    cpuContext.lineTo(points[points.length - 1].x, bounds.height);
+    cpuContext.closePath();
+    cpuContext.fillStyle = fill;
+    cpuContext.fill();
+
+    cpuContext.beginPath();
+    points.forEach((point, index) => {
+        if (index === 0) cpuContext.moveTo(point.x, point.y);
+        else cpuContext.lineTo(point.x, point.y);
+    });
+    cpuContext.strokeStyle = '#00f2ff';
+    cpuContext.lineWidth = 2;
+    cpuContext.stroke();
 }
 
 // Run
 window.onload = () => {
     initChart();
     fetchStats();
-    startBinaryStreams();
     setInterval(fetchStats, 1000);
 };
+
+window.addEventListener('resize', drawCpuChart);

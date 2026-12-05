@@ -1,0 +1,1 @@
+"""Existing system telemetry adapter."""
