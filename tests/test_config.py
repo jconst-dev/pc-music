@@ -99,6 +99,10 @@ def test_musical_mapping_configuration_and_network_selection_are_environment_bac
             "PC_MUSIC_MAPPING_ENABLED": "yes",
             "PC_MUSIC_MAPPING_UPDATE_INTERVAL": "0.5",
             "PC_MUSIC_MAPPING_SHORT_HORIZON": "8",
+            "PC_MUSIC_MAPPING_IMMEDIATE_FEATURE_INTERVAL": "0.3",
+            "PC_MUSIC_MAPPING_SHORT_FEATURE_INTERVAL": "0.8",
+            "PC_MUSIC_MAPPING_MEDIUM_FEATURE_INTERVAL": "1.2",
+            "PC_MUSIC_MAPPING_LONG_FEATURE_INTERVAL": "5.5",
             "PC_MUSIC_MAPPING_HISTORY_SECONDS": "240",
             "PC_MUSIC_MAPPING_HISTORY_CAPACITY": "128",
             "PC_MUSIC_MAPPING_MAXIMUM_METRIC_SERIES": "16",
@@ -115,6 +119,10 @@ def test_musical_mapping_configuration_and_network_selection_are_environment_bac
     assert config.musical_mapping.enabled is True
     assert config.musical_mapping.update_interval_seconds == 0.5
     assert config.musical_mapping.short_horizon_seconds == 8.0
+    assert config.musical_mapping.immediate_feature_interval_seconds == 0.3
+    assert config.musical_mapping.short_feature_interval_seconds == 0.8
+    assert config.musical_mapping.medium_feature_interval_seconds == 1.2
+    assert config.musical_mapping.long_feature_interval_seconds == 5.5
     assert config.musical_mapping.history_seconds == 240.0
     assert config.musical_mapping.history_capacity_per_metric == 128
     assert config.musical_mapping.maximum_metric_series == 16
@@ -136,6 +144,7 @@ def test_musical_mapping_configuration_and_network_selection_are_environment_bac
     [
         {"PC_MUSIC_MAPPING_ENABLED": "perhaps"},
         {"PC_MUSIC_MAPPING_DEADZONE": "nan"},
+        {"PC_MUSIC_MAPPING_IMMEDIATE_FEATURE_INTERVAL": "0.049"},
         {"PC_MUSIC_MAPPING_HISTORY_CAPACITY": "1"},
         {"PC_MUSIC_MAPPING_SHORT_HORIZON": "15"},
         {"PC_MUSIC_MAPPING_MAXIMUM_METRIC_SERIES": "0"},

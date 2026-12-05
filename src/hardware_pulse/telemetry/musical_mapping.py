@@ -87,6 +87,12 @@ class HorizonFeatures:
     persistence: float
     relative_intensity: float
     confidence: float
+    first_sample_monotonic: float = 0.0
+    last_sample_monotonic: float = 0.0
+    computed_at_monotonic: float = 0.0
+    refresh_interval_seconds: float = 0.25
+    source_window_quality: float = 1.0
+    reused: bool = False
 
     def __post_init__(self) -> None:
         numeric = (
@@ -104,6 +110,11 @@ class HorizonFeatures:
             self.persistence,
             self.relative_intensity,
             self.confidence,
+            self.first_sample_monotonic,
+            self.last_sample_monotonic,
+            self.computed_at_monotonic,
+            self.refresh_interval_seconds,
+            self.source_window_quality,
         )
         if (
             not self.name
@@ -113,9 +124,21 @@ class HorizonFeatures:
             raise ValueError("Horizonte temporal contém valor ou metadado inválido.")
         if self.window_seconds <= 0 or self.volatility < 0 or self.median_absolute_deviation < 0:
             raise ValueError("Janela e dispersão devem ser positivas ou não negativas.")
+        if (
+            self.first_sample_monotonic < 0
+            or self.last_sample_monotonic < self.first_sample_monotonic
+            or self.computed_at_monotonic < self.last_sample_monotonic
+            or self.refresh_interval_seconds <= 0
+        ):
+            raise ValueError("Proveniência ou frequência do horizonte inválida.")
         if any(
             not 0.0 <= value <= 1.0
-            for value in (self.persistence, self.relative_intensity, self.confidence)
+            for value in (
+                self.persistence,
+                self.relative_intensity,
+                self.confidence,
+                self.source_window_quality,
+            )
         ):
             raise ValueError("Qualidades do horizonte devem estar entre 0 e 1.")
 
@@ -150,6 +173,9 @@ class MetricFeature:
     last_timestamp_utc: str
     derivation: str | None
     horizons: tuple[HorizonFeatures, ...]
+    computed_at_monotonic: float = 0.0
+    statistics_last_sample_monotonic: float = 0.0
+    reused: bool = False
 
     def __post_init__(self) -> None:
         numeric = (
@@ -169,6 +195,8 @@ class MetricFeature:
             self.relative_intensity,
             self.confidence,
             self.last_timestamp_monotonic,
+            self.computed_at_monotonic,
+            self.statistics_last_sample_monotonic,
         )
         if (
             not self.unit
@@ -176,7 +204,11 @@ class MetricFeature:
             or any(not math.isfinite(value) for value in numeric)
         ):
             raise ValueError("Features precisam conter apenas valores finitos.")
-        if self.sample_count < 1 or self.window_seconds <= 0:
+        if (
+            self.sample_count < 1
+            or self.window_seconds <= 0
+            or self.statistics_last_sample_monotonic > self.computed_at_monotonic
+        ):
             raise ValueError("Feature exige amostras e janela positivas.")
         if not 0.0 <= self.persistence <= 1.0 or not 0.0 <= self.relative_intensity <= 1.0:
             raise ValueError("Persistência e intensidade relativa devem estar entre 0 e 1.")
@@ -317,6 +349,19 @@ class MappingSnapshot:
     duplicate_samples_total: int
     rejected_samples_total: int
     degraded: bool
+    features_recalculated: int = 0
+    features_reused: int = 0
+    horizons_recalculated: int = 0
+    horizons_reused: int = 0
+    dimensions_recalculated: int = 0
+    dimensions_reused: int = 0
+    features_recalculated_total: int = 0
+    features_reused_total: int = 0
+    horizons_recalculated_total: int = 0
+    horizons_reused_total: int = 0
+    dimensions_recalculated_total: int = 0
+    dimensions_reused_total: int = 0
+    processing_duration_seconds: float = 0.0
 
     def __post_init__(self) -> None:
         if self.snapshot_id < 0 or self.telemetry_snapshot_id < 0:
@@ -328,12 +373,29 @@ class MappingSnapshot:
                 self.accepted_samples_total,
                 self.duplicate_samples_total,
                 self.rejected_samples_total,
+                self.features_recalculated,
+                self.features_reused,
+                self.horizons_recalculated,
+                self.horizons_reused,
+                self.dimensions_recalculated,
+                self.dimensions_reused,
+                self.features_recalculated_total,
+                self.features_reused_total,
+                self.horizons_recalculated_total,
+                self.horizons_reused_total,
+                self.dimensions_recalculated_total,
+                self.dimensions_reused_total,
             )
             < 0
         ):
             raise ValueError("Contagens do mapeamento devem ser não negativas.")
         if not math.isfinite(self.created_monotonic) or self.created_monotonic < 0:
             raise ValueError("Timestamp do mapeamento inválido.")
+        if (
+            not math.isfinite(self.processing_duration_seconds)
+            or self.processing_duration_seconds < 0
+        ):
+            raise ValueError("Duração do mapeamento inválida.")
         if len({item.name for item in self.dimensions}) != len(self.dimensions):
             raise ValueError("MappingSnapshot não pode duplicar dimensões.")
         if len(self.rejections) > 512:
@@ -379,6 +441,19 @@ class MappingSnapshot:
             "duplicate_samples_total": self.duplicate_samples_total,
             "rejected_samples_total": self.rejected_samples_total,
             "degraded": self.degraded,
+            "features_recalculated": self.features_recalculated,
+            "features_reused": self.features_reused,
+            "horizons_recalculated": self.horizons_recalculated,
+            "horizons_reused": self.horizons_reused,
+            "dimensions_recalculated": self.dimensions_recalculated,
+            "dimensions_reused": self.dimensions_reused,
+            "features_recalculated_total": self.features_recalculated_total,
+            "features_reused_total": self.features_reused_total,
+            "horizons_recalculated_total": self.horizons_recalculated_total,
+            "horizons_reused_total": self.horizons_reused_total,
+            "dimensions_recalculated_total": self.dimensions_recalculated_total,
+            "dimensions_reused_total": self.dimensions_reused_total,
+            "processing_duration_seconds": self.processing_duration_seconds,
             "dimensions": [
                 {
                     "name": dimension.name,
@@ -432,6 +507,10 @@ class MappingSnapshot:
                     "last_timestamp_monotonic": feature.last_timestamp_monotonic,
                     "last_timestamp_utc": feature.last_timestamp_utc,
                     "derivation": feature.derivation,
+                    "computed_at_monotonic": feature.computed_at_monotonic,
+                    "statistics_last_sample_monotonic": feature.statistics_last_sample_monotonic,
+                    "cache_age_seconds": max(0.0, now - feature.computed_at_monotonic),
+                    "reused": feature.reused,
                     "horizons": [
                         {
                             "name": horizon.name,
@@ -451,6 +530,12 @@ class MappingSnapshot:
                             "persistence": horizon.persistence,
                             "relative_intensity": horizon.relative_intensity,
                             "confidence": horizon.confidence,
+                            "first_sample_monotonic": horizon.first_sample_monotonic,
+                            "last_sample_monotonic": horizon.last_sample_monotonic,
+                            "computed_at_monotonic": horizon.computed_at_monotonic,
+                            "cache_age_seconds": max(0.0, now - horizon.computed_at_monotonic),
+                            "refresh_interval_seconds": horizon.refresh_interval_seconds,
+                            "reused": horizon.reused,
                         }
                         for horizon in feature.horizons
                     ],
@@ -497,6 +582,25 @@ class _Point:
 
 
 @dataclass(slots=True)
+class _FeatureCache:
+    signature: tuple[object, ...]
+    feature: MetricFeature
+    signal: NormalizedSignal
+    selected_horizon: HorizonFeatures
+    horizons: dict[str, HorizonFeatures]
+
+
+@dataclass(slots=True)
+class _DimensionAggregate:
+    fingerprint: tuple[object, ...]
+    target: float | None
+    contributions: tuple[MappingContribution, ...]
+    measured_at: float | None
+    window_seconds: float | None
+    total_weight: float
+
+
+@dataclass(slots=True)
 class _DimensionState:
     value: float | None = None
     status: MetricStatus = MetricStatus.WARMING_UP
@@ -510,6 +614,15 @@ class _DimensionState:
     pending_target: float | None = None
     target_since: float = 0.0
     message: str | None = "Aguardando amostras elegíveis."
+
+
+def _horizon_cache_counts(
+    horizons: tuple[HorizonFeatures, ...], selected: HorizonFeatures
+) -> tuple[int, int]:
+    unique = {(item.window_seconds, item.reused) for item in (*horizons, selected)}
+    recalculated = sum(not reused for _, reused in unique)
+    reused = len(unique) - recalculated
+    return recalculated, reused
 
 
 def _rule(
@@ -741,18 +854,45 @@ class MusicalTelemetryMapper:
                 "Regra de mapeamento não declarada: " + ", ".join(sorted(unknown_overrides))
             )
         self.clock = clock
+        self._dimension_rules = {
+            name: tuple(
+                (
+                    rule,
+                    weight,
+                    self._dimension_direction(rule, name),
+                    self._weight_group(rule, name),
+                )
+                for rule in DEFAULT_RULES
+                if (weight := self._dimension_weight(rule, name)) > 0
+            )
+            for name in DIMENSIONS
+        }
+        self._expected_dimensions = {
+            name: any(
+                any(dimension == name for dimension, _ in rule.dimensions) for rule in DEFAULT_RULES
+            )
+            for name in DIMENSIONS
+        }
         self._lock = threading.RLock()
         self._histories: dict[tuple[str, str | None], deque[_Point]] = {}
         self._last_signatures: dict[tuple[str, str | None], tuple[object, ...]] = {}
         self._last_counters: dict[tuple[str, str | None], tuple[float, float]] = {}
         self._normalizer_ceilings: dict[tuple[str, str | None], float] = {}
         self._normalizer_timestamps: dict[tuple[str, str | None], float] = {}
+        self._feature_cache: dict[tuple[str, str | None], _FeatureCache] = {}
+        self._dimension_aggregates: dict[str, _DimensionAggregate] = {}
         self._states = {name: _DimensionState() for name in DIMENSIONS}
         self._snapshot_id = 0
         self._environment_scope: str | None = None
         self._accepted_samples_total = 0
         self._duplicate_samples_total = 0
         self._rejected_samples_total = 0
+        self._features_recalculated_total = 0
+        self._features_reused_total = 0
+        self._horizons_recalculated_total = 0
+        self._horizons_reused_total = 0
+        self._dimensions_recalculated_total = 0
+        self._dimensions_reused_total = 0
         self._latest: MappingSnapshot | None = None
         self._ever_had_dimension: set[str] = set()
 
@@ -763,6 +903,7 @@ class MusicalTelemetryMapper:
     def process(
         self, snapshot: TelemetrySnapshot, *, now_monotonic: float | None = None
     ) -> MappingSnapshot:
+        process_started_ns = time.perf_counter_ns()
         if not isinstance(snapshot, TelemetrySnapshot):
             raise TypeError("O mapeador requer TelemetrySnapshot do sampler.")
         now = self.clock() if now_monotonic is None else now_monotonic
@@ -782,13 +923,23 @@ class MusicalTelemetryMapper:
                 self._last_counters.clear()
                 self._normalizer_ceilings.clear()
                 self._normalizer_timestamps.clear()
+                self._feature_cache.clear()
+                self._dimension_aggregates.clear()
                 self._states = {name: _DimensionState() for name in DIMENSIONS}
                 self._ever_had_dimension.clear()
             self._environment_scope = environment_scope
 
+            for expired_key, expired_history in tuple(self._histories.items()):
+                if (
+                    expired_history
+                    and now - expired_history[-1].timestamp > self.config.history_seconds
+                ):
+                    self._drop_series(expired_key)
+
             rejections: list[SampleRejection] = []
             accepted_samples = 0
             duplicate_samples = 0
+            newly_ingested_keys: set[tuple[str, str | None]] = set()
             by_key = {(sample.name, sample.device_id): sample for sample in snapshot.metrics}
             for sample in snapshot.metrics:
                 rule = _RULES_BY_NAME.get(sample.name)
@@ -861,11 +1012,7 @@ class MusicalTelemetryMapper:
                         default=None,
                     )
                     if oldest_key is not None:
-                        self._histories.pop(oldest_key, None)
-                        self._last_signatures.pop(oldest_key, None)
-                        self._last_counters.pop(oldest_key, None)
-                        self._normalizer_ceilings.pop(oldest_key, None)
-                        self._normalizer_timestamps.pop(oldest_key, None)
+                        self._drop_series(oldest_key)
                 history = self._histories[key]
                 while (
                     history
@@ -900,13 +1047,20 @@ class MusicalTelemetryMapper:
                         )
                 history.append(_Point(sample.timestamp_monotonic, raw, signal_value))
                 self._last_signatures[key] = signature
+                newly_ingested_keys.add(key)
                 accepted_samples += 1
+                if signal_value is None:
+                    self._feature_cache.pop(key, None)
 
             # A current snapshot can repeat all prior samples; still calculate freshness and fade.
             features: list[MetricFeature] = []
             signals_by_rule: dict[
                 MusicalRule, list[tuple[MetricSample, NormalizedSignal, MetricFeature]]
             ] = {}
+            features_recalculated = 0
+            features_reused = 0
+            horizons_recalculated = 0
+            horizons_reused = 0
             for key, history in tuple(self._histories.items()):
                 rule = _RULES_BY_NAME.get(key[0])
                 if rule is None or not history:
@@ -919,45 +1073,82 @@ class MusicalTelemetryMapper:
                     continue
                 point = history[-1]
                 if point.signal_value is None:
+                    self._feature_cache.pop(key, None)
                     continue
-                feature = self._feature(sample, history, rule, now)
-                if feature is None:
-                    continue
-                normalized = self._normalize(sample, point.signal_value, feature, rule)
-                if normalized is None:
-                    rejections.append(
-                        SampleRejection(
-                            sample.name,
-                            sample.device_id,
-                            sample.status.value,
-                            "normalization_unavailable",
-                            sample.timestamp_monotonic,
-                        )
+                signature = self._last_signatures[key]
+                cached = self._feature_cache.get(key)
+                if (
+                    cached is not None
+                    and key not in newly_ingested_keys
+                    and cached.signature == signature
+                ):
+                    feature, selected_horizon = self._reuse_feature_cache(cached, now)
+                    signal = replace(cached.signal, confidence=feature.confidence)
+                    cached.feature = feature
+                    cached.signal = signal
+                    features_reused += 1
+                    recalculated_count, reused_count = _horizon_cache_counts(
+                        feature.horizons, selected_horizon
                     )
-                    continue
-                signal_value, scale, normalizer_ceiling = normalized
-                if signal_value <= self.config.deadzone:
-                    signal_value = 0.0
-                signal = NormalizedSignal(
-                    metric_name=sample.name,
-                    device_id=sample.device_id,
-                    source=sample.source,
-                    input_unit=feature.signal_unit,
-                    unit="normalized_0_to_1",
-                    value=_finite(_clamp(signal_value)),
-                    status=MetricStatus.AVAILABLE.value,
-                    confidence=feature.confidence,
-                    transformation=rule.normalization,
-                    scale=scale,
-                    normalizer_ceiling=normalizer_ceiling,
-                    window_seconds=feature.window_seconds,
-                    timestamp_monotonic=sample.timestamp_monotonic,
-                    derivation=sample.derivation,
-                )
+                    horizons_recalculated += recalculated_count
+                    horizons_reused += reused_count
+                else:
+                    previous_horizons = None if cached is None else cached.horizons
+                    calculated = self._feature(sample, history, rule, now, previous_horizons)
+                    if calculated is None:
+                        continue
+                    feature, selected_horizon, reusable_horizons = calculated
+                    normalized = self._normalize(sample, point.signal_value, feature, rule)
+                    if normalized is None:
+                        self._feature_cache.pop(key, None)
+                        rejections.append(
+                            SampleRejection(
+                                sample.name,
+                                sample.device_id,
+                                sample.status.value,
+                                "normalization_unavailable",
+                                sample.timestamp_monotonic,
+                            )
+                        )
+                        continue
+                    signal_value, scale, normalizer_ceiling = normalized
+                    if signal_value <= self.config.deadzone:
+                        signal_value = 0.0
+                    signal = NormalizedSignal(
+                        metric_name=sample.name,
+                        device_id=sample.device_id,
+                        source=sample.source,
+                        input_unit=feature.signal_unit,
+                        unit="normalized_0_to_1",
+                        value=_finite(_clamp(signal_value)),
+                        status=MetricStatus.AVAILABLE.value,
+                        confidence=feature.confidence,
+                        transformation=rule.normalization,
+                        scale=scale,
+                        normalizer_ceiling=normalizer_ceiling,
+                        window_seconds=feature.window_seconds,
+                        timestamp_monotonic=sample.timestamp_monotonic,
+                        derivation=sample.derivation,
+                    )
+                    self._feature_cache[key] = _FeatureCache(
+                        signature=signature,
+                        feature=feature,
+                        signal=signal,
+                        selected_horizon=selected_horizon,
+                        horizons=reusable_horizons,
+                    )
+                    features_recalculated += 1
+                    recalculated_count, reused_count = _horizon_cache_counts(
+                        feature.horizons, selected_horizon
+                    )
+                    horizons_recalculated += recalculated_count
+                    horizons_reused += reused_count
                 features.append(feature)
                 signals_by_rule.setdefault(rule, []).append((sample, signal, feature))
 
             dimensions: list[MusicalDimension] = []
+            dimensions_recalculated = 0
+            dimensions_reused = 0
             missing_source_degradation = any(
                 (rejection.metric_name, rejection.device_id) in self._last_signatures
                 and rejection.reason
@@ -980,88 +1171,27 @@ class MusicalTelemetryMapper:
                 }
                 for rejection in rejections
             )
+            current_signals = {
+                (sample.name, sample.device_id): signal
+                for sources in signals_by_rule.values()
+                for sample, signal, _ in sources
+            }
             for name in DIMENSIONS:
-                contributions: list[MappingContribution] = []
-                weighted_value = 0.0
-                total_weight = 0.0
-                weighted_confidence = 0.0
-                measured_at: float | None = None
-                window_seconds: float | None = None
-                weighted_groups: dict[
-                    str,
-                    list[
-                        tuple[
-                            MusicalRule,
-                            list[tuple[MetricSample, NormalizedSignal, MetricFeature]],
-                            float,
-                        ]
-                    ],
-                ] = {}
-                for rule, sources in signals_by_rule.items():
-                    dimension_weight = self._dimension_weight(rule, name)
-                    if dimension_weight <= 0 or not sources:
-                        continue
-                    group = self._weight_group(rule, name)
-                    weighted_groups.setdefault(group, []).append((rule, sources, dimension_weight))
-
-                for entries in weighted_groups.values():
-                    group_weight = max(weight for _, _, weight in entries)
-                    group_sources = [item for _, sources, _ in entries for item in sources]
-                    effective_source_weight = group_weight / len(group_sources)
-                    for rule, sources, dimension_weight in entries:
-                        for sample, signal, feature in sources:
-                            value = signal.value
-                            if name == "transition_pressure":
-                                value = _clamp(abs(feature.trend_per_second) / 20.0)
-                            elif rule.metric_name == "cpu.utilization.total_percent" and name in {
-                                "energy",
-                                "rhythmic_density",
-                                "dynamics",
-                            }:
-                                value = _clamp(
-                                    value
-                                    + feature.trend_per_second
-                                    / self.config.cpu_trend_scale_percent_per_second
-                                )
-                            direction = self._dimension_direction(rule, name)
-                            if direction < 0:
-                                value = 1.0 - value
-                            weighted_value += value * effective_source_weight
-                            total_weight += effective_source_weight
-                            weighted_confidence += signal.confidence * effective_source_weight
-                            measured_at = max(measured_at or 0.0, sample.timestamp_monotonic)
-                            window_seconds = max(window_seconds or 0.0, feature.window_seconds)
-                            contributions.append(
-                                MappingContribution(
-                                    metric_name=sample.name,
-                                    device_id=sample.device_id,
-                                    source=sample.source,
-                                    input_unit=feature.signal_unit,
-                                    normalized_unit="normalized_0_to_1",
-                                    input_value=feature.signal_value,
-                                    normalized_value=value,
-                                    configured_weight=dimension_weight,
-                                    effective_weight=effective_source_weight,
-                                    timestamp_monotonic=sample.timestamp_monotonic,
-                                    window_seconds=feature.window_seconds,
-                                    transformation=(
-                                        (
-                                            f"{rule.normalization}+cpu_trend/"
-                                            f"{self.config.cpu_trend_scale_percent_per_second:g}"
-                                            if rule.metric_name == "cpu.utilization.total_percent"
-                                            and name in {"energy", "rhythmic_density", "dynamics"}
-                                            else rule.normalization
-                                        )
-                                        + f";direction={direction:+d}"
-                                    ),
-                                    derivation=sample.derivation,
-                                )
-                            )
-
+                (
+                    target,
+                    confidence,
+                    contributions,
+                    measured_at,
+                    window_seconds,
+                    total_weight,
+                    reused,
+                ) = self._aggregate_dimension(name, signals_by_rule, current_signals)
+                if reused:
+                    dimensions_reused += 1
+                else:
+                    dimensions_recalculated += 1
                 state = self._states[name]
                 if total_weight > 0:
-                    target = _clamp(weighted_value / total_weight)
-                    confidence = _clamp(weighted_confidence / total_weight)
                     smoothed = self._smooth(state, target, now)
                     state.value = smoothed
                     state.status = MetricStatus.AVAILABLE
@@ -1100,13 +1230,10 @@ class MusicalTelemetryMapper:
                         if state.value is not None
                         else "Aguardando fonte elegível."
                     )
-                expected_rules = [
-                    rule
-                    for rule in DEFAULT_RULES
-                    if any(dimension == name for dimension, _ in rule.dimensions)
-                ]
                 is_degraded = missing_source_degradation or (
-                    bool(expected_rules) and total_weight == 0 and name in self._ever_had_dimension
+                    self._expected_dimensions[name]
+                    and total_weight == 0
+                    and name in self._ever_had_dimension
                 )
                 dimensions.append(
                     MusicalDimension(
@@ -1131,6 +1258,12 @@ class MusicalTelemetryMapper:
             self._accepted_samples_total += accepted_samples
             self._duplicate_samples_total += duplicate_samples
             self._rejected_samples_total += len(rejections)
+            self._features_recalculated_total += features_recalculated
+            self._features_reused_total += features_reused
+            self._horizons_recalculated_total += horizons_recalculated
+            self._horizons_reused_total += horizons_reused
+            self._dimensions_recalculated_total += dimensions_recalculated
+            self._dimensions_reused_total += dimensions_reused
             result = MappingSnapshot(
                 snapshot_id=self._snapshot_id,
                 telemetry_snapshot_id=snapshot.snapshot_id,
@@ -1165,9 +1298,180 @@ class MusicalTelemetryMapper:
                 duplicate_samples_total=self._duplicate_samples_total,
                 rejected_samples_total=self._rejected_samples_total,
                 degraded=missing_source_degradation or any(item.degraded for item in dimensions),
+                features_recalculated=features_recalculated,
+                features_reused=features_reused,
+                horizons_recalculated=horizons_recalculated,
+                horizons_reused=horizons_reused,
+                dimensions_recalculated=dimensions_recalculated,
+                dimensions_reused=dimensions_reused,
+                features_recalculated_total=self._features_recalculated_total,
+                features_reused_total=self._features_reused_total,
+                horizons_recalculated_total=self._horizons_recalculated_total,
+                horizons_reused_total=self._horizons_reused_total,
+                dimensions_recalculated_total=self._dimensions_recalculated_total,
+                dimensions_reused_total=self._dimensions_reused_total,
+                processing_duration_seconds=(time.perf_counter_ns() - process_started_ns) / 1e9,
             )
             self._latest = result
             return result
+
+    def _drop_series(self, key: tuple[str, str | None]) -> None:
+        self._histories.pop(key, None)
+        self._last_signatures.pop(key, None)
+        self._last_counters.pop(key, None)
+        self._normalizer_ceilings.pop(key, None)
+        self._normalizer_timestamps.pop(key, None)
+        self._feature_cache.pop(key, None)
+
+    def _aggregate_dimension(
+        self,
+        name: str,
+        signals_by_rule: dict[
+            MusicalRule, list[tuple[MetricSample, NormalizedSignal, MetricFeature]]
+        ],
+        current_signals: dict[tuple[str, str | None], NormalizedSignal],
+    ) -> tuple[
+        float | None,
+        float,
+        bool,
+        tuple[MappingContribution, ...],
+        float | None,
+        float | None,
+        float,
+    ]:
+        rules = self._dimension_rules[name]
+        fingerprint = tuple(
+            (
+                rule.metric_name,
+                sample.device_id,
+                sample.source,
+                sample.timestamp_monotonic,
+                sample.derivation,
+                feature.signal_unit,
+                feature.signal_value,
+                signal.value,
+                feature.trend_per_second,
+                feature.window_seconds,
+            )
+            for rule, _, _, _ in rules
+            for sample, signal, feature in signals_by_rule.get(rule, ())
+        )
+        cached = self._dimension_aggregates.get(name)
+        if cached is not None and cached.fingerprint == fingerprint:
+            weighted_confidence = sum(
+                current_signals[(item.metric_name, item.device_id)].confidence
+                * item.effective_weight
+                for item in cached.contributions
+            )
+            confidence = (
+                _clamp(weighted_confidence / cached.total_weight)
+                if cached.total_weight > 0
+                else 0.0
+            )
+            return (
+                cached.target,
+                confidence,
+                cached.contributions,
+                cached.measured_at,
+                cached.window_seconds,
+                cached.total_weight,
+                True,
+            )
+
+        weighted_groups: dict[
+            str,
+            list[
+                tuple[
+                    MusicalRule,
+                    list[tuple[MetricSample, NormalizedSignal, MetricFeature]],
+                    float,
+                    int,
+                ]
+            ],
+        ] = {}
+        for rule, weight, direction, group in rules:
+            sources = signals_by_rule.get(rule, ())
+            if sources:
+                weighted_groups.setdefault(group, []).append((rule, sources, weight, direction))
+
+        contributions: list[MappingContribution] = []
+        weighted_value = 0.0
+        total_weight = 0.0
+        weighted_confidence = 0.0
+        measured_at: float | None = None
+        window_seconds: float | None = None
+        for entries in weighted_groups.values():
+            group_weight = max(weight for _, _, weight, _ in entries)
+            group_sources = [item for _, sources, _, _ in entries for item in sources]
+            effective_source_weight = group_weight / len(group_sources)
+            for rule, sources, dimension_weight, direction in entries:
+                for sample, signal, feature in sources:
+                    value = signal.value
+                    if name == "transition_pressure":
+                        value = _clamp(abs(feature.trend_per_second) / 20.0)
+                    elif rule.metric_name == "cpu.utilization.total_percent" and name in {
+                        "energy",
+                        "rhythmic_density",
+                        "dynamics",
+                    }:
+                        value = _clamp(
+                            value
+                            + feature.trend_per_second
+                            / self.config.cpu_trend_scale_percent_per_second
+                        )
+                    if direction < 0:
+                        value = 1.0 - value
+                    weighted_value += value * effective_source_weight
+                    total_weight += effective_source_weight
+                    weighted_confidence += signal.confidence * effective_source_weight
+                    measured_at = max(measured_at or 0.0, sample.timestamp_monotonic)
+                    window_seconds = max(window_seconds or 0.0, feature.window_seconds)
+                    contributions.append(
+                        MappingContribution(
+                            metric_name=sample.name,
+                            device_id=sample.device_id,
+                            source=sample.source,
+                            input_unit=feature.signal_unit,
+                            normalized_unit="normalized_0_to_1",
+                            input_value=feature.signal_value,
+                            normalized_value=value,
+                            configured_weight=dimension_weight,
+                            effective_weight=effective_source_weight,
+                            timestamp_monotonic=sample.timestamp_monotonic,
+                            window_seconds=feature.window_seconds,
+                            transformation=(
+                                (
+                                    f"{rule.normalization}+cpu_trend/"
+                                    f"{self.config.cpu_trend_scale_percent_per_second:g}"
+                                    if rule.metric_name == "cpu.utilization.total_percent"
+                                    and name in {"energy", "rhythmic_density", "dynamics"}
+                                    else rule.normalization
+                                )
+                                + f";direction={direction:+d}"
+                            ),
+                            derivation=sample.derivation,
+                        )
+                    )
+
+        aggregate = _DimensionAggregate(
+            fingerprint=fingerprint,
+            target=(_clamp(weighted_value / total_weight) if total_weight > 0 else None),
+            contributions=tuple(contributions),
+            measured_at=measured_at,
+            window_seconds=window_seconds,
+            total_weight=total_weight,
+        )
+        self._dimension_aggregates[name] = aggregate
+        confidence = _clamp(weighted_confidence / total_weight) if total_weight > 0 else 0.0
+        return (
+            aggregate.target,
+            confidence,
+            aggregate.contributions,
+            measured_at,
+            window_seconds,
+            total_weight,
+            False,
+        )
 
     def _dimension_weight(self, rule: MusicalRule, name: str) -> float:
         base = dict(rule.dimensions).get(name, 0.0)
@@ -1278,39 +1582,100 @@ class MusicalTelemetryMapper:
         history: deque[_Point],
         rule: MusicalRule,
         now: float,
-    ) -> MetricFeature | None:
+        previous_horizons: dict[str, HorizonFeatures] | None = None,
+    ) -> tuple[MetricFeature, HorizonFeatures, dict[str, HorizonFeatures]] | None:
         horizons = (
-            ("immediate", self.config.immediate_horizon_seconds),
-            ("short", self.config.short_horizon_seconds),
-            ("medium", self.config.medium_horizon_seconds),
-            ("long", self.config.long_horizon_seconds),
+            (
+                "immediate",
+                self.config.immediate_horizon_seconds,
+                self.config.immediate_feature_interval_seconds,
+            ),
+            (
+                "short",
+                self.config.short_horizon_seconds,
+                self.config.short_feature_interval_seconds,
+            ),
+            (
+                "medium",
+                self.config.medium_horizon_seconds,
+                self.config.medium_feature_interval_seconds,
+            ),
+            ("long", self.config.long_horizon_seconds, self.config.long_feature_interval_seconds),
         )
         selected_window = max(
             rule.horizon_seconds,
             self.config.short_horizon_seconds,
             sample.window_seconds or 0.0,
         )
-        horizon_by_window: dict[float, HorizonFeatures] = {}
+        selected: HorizonFeatures | None = None
+        reusable_horizons: dict[str, HorizonFeatures] = {}
         horizon_features: list[HorizonFeatures] = []
-        for name, requested in horizons:
+        horizon_groups: dict[float, list[tuple[str, float]]] = {}
+        for name, requested, refresh_interval in horizons:
             effective_window = max(requested, sample.window_seconds or 0.0)
-            feature = horizon_by_window.get(effective_window)
-            if feature is None:
-                feature = self._calculate_horizon(sample, history, name, effective_window, now)
-                if feature is None:
+            horizon_groups.setdefault(effective_window, []).append((name, refresh_interval))
+        for effective_window, members in horizon_groups.items():
+            # When source and configured windows resolve to one duration, the old
+            # mapper shared one exact summary. Keep that behavior and refresh the
+            # shared summary at the fastest cadence requested by its aliases.
+            refresh_interval = min(interval for _, interval in members)
+            previous = None
+            if previous_horizons is not None:
+                previous = next(
+                    (
+                        previous_horizons[name]
+                        for name, _ in members
+                        if name in previous_horizons
+                        and previous_horizons[name].window_seconds == effective_window
+                    ),
+                    None,
+                )
+            reused = (
+                previous is not None and now - previous.computed_at_monotonic < refresh_interval
+            )
+            if reused:
+                assert previous is not None
+                shared = previous
+            else:
+                shared = self._calculate_horizon(
+                    sample, history, members[0][0], effective_window, now, refresh_interval
+                )
+                if shared is None:
                     continue
-                horizon_by_window[effective_window] = feature
-            elif feature.name != name:
-                feature = replace(feature, name=name)
-            horizon_features.append(feature)
+            for name, member_interval in members:
+                base = replace(
+                    shared,
+                    name=name,
+                    refresh_interval_seconds=member_interval,
+                    reused=False,
+                )
+                feature = self._refresh_horizon(base, now, reused=reused)
+                reusable_horizons[name] = base
+                horizon_features.append(feature)
+                if selected is None and effective_window == selected_window:
+                    selected = feature
 
-        selected = horizon_by_window.get(selected_window)
         if selected is None:
-            selected = self._calculate_horizon(sample, history, "mapping", selected_window, now)
-        if selected is None:
-            return None
+            name = "mapping"
+            refresh_interval = self.config.short_feature_interval_seconds
+            previous = None if previous_horizons is None else previous_horizons.get(name)
+            if (
+                previous is not None
+                and previous.window_seconds == selected_window
+                and now - previous.computed_at_monotonic < refresh_interval
+            ):
+                selected_base = previous
+                selected = self._refresh_horizon(previous, now, reused=True)
+            else:
+                selected_base = self._calculate_horizon(
+                    sample, history, name, selected_window, now, refresh_interval
+                )
+                if selected_base is None:
+                    return None
+                selected = selected_base
+            reusable_horizons[name] = selected_base
         latest = history[-1]
-        return MetricFeature(
+        feature = MetricFeature(
             metric_name=sample.name,
             device_id=sample.device_id,
             source=sample.source,
@@ -1339,7 +1704,66 @@ class MusicalTelemetryMapper:
             last_timestamp_utc=sample.timestamp_utc.isoformat(),
             derivation=sample.derivation,
             horizons=tuple(horizon_features),
+            computed_at_monotonic=selected.computed_at_monotonic,
+            statistics_last_sample_monotonic=selected.last_sample_monotonic,
+            reused=selected.reused,
         )
+        return feature, selected, reusable_horizons
+
+    def _reuse_feature_cache(
+        self, cached: _FeatureCache, now: float
+    ) -> tuple[MetricFeature, HorizonFeatures]:
+        refreshed = {
+            name: self._refresh_horizon(horizon, now, reused=True)
+            for name, horizon in cached.horizons.items()
+        }
+        feature_horizons = tuple(
+            refreshed[name]
+            for name in ("immediate", "short", "medium", "long")
+            if name in refreshed
+        )
+        selected = self._refresh_horizon(cached.selected_horizon, now, reused=True)
+        feature = replace(
+            cached.feature,
+            sample_count=selected.sample_count,
+            window_seconds=selected.window_seconds,
+            minimum=selected.minimum,
+            maximum=selected.maximum,
+            median=selected.median,
+            median_absolute_deviation=selected.median_absolute_deviation,
+            percentile_05=selected.percentile_05,
+            percentile_95=selected.percentile_95,
+            trend_per_second=selected.trend_per_second,
+            volatility=selected.volatility,
+            peak_count=selected.peak_count,
+            active_duration_seconds=selected.active_duration_seconds,
+            persistence=selected.persistence,
+            relative_intensity=selected.relative_intensity,
+            confidence=selected.confidence,
+            horizons=feature_horizons,
+            computed_at_monotonic=selected.computed_at_monotonic,
+            statistics_last_sample_monotonic=selected.last_sample_monotonic,
+            reused=selected.reused,
+        )
+        return feature, selected
+
+    def _refresh_horizon(
+        self, feature: HorizonFeatures, now: float, *, reused: bool
+    ) -> HorizonFeatures:
+        coverage = _clamp(
+            (feature.last_sample_monotonic - feature.first_sample_monotonic)
+            / feature.window_seconds
+        )
+        sample_confidence = _clamp(feature.sample_count / 4.0)
+        freshness = _clamp(
+            1.0
+            - max(0.0, now - feature.last_sample_monotonic)
+            / max(self.config.maximum_sample_age_seconds, 1e-9)
+        )
+        confidence = _clamp(
+            max(sample_confidence * 0.5, coverage) * freshness * feature.source_window_quality
+        )
+        return replace(feature, confidence=confidence, reused=reused)
 
     def _calculate_horizon(
         self,
@@ -1348,6 +1772,7 @@ class MusicalTelemetryMapper:
         name: str,
         requested_window: float,
         now: float,
+        refresh_interval_seconds: float,
     ) -> HorizonFeatures | None:
         effective_window = max(requested_window, sample.window_seconds or 0.0)
         cutoff = sample.timestamp_monotonic - effective_window
@@ -1443,6 +1868,12 @@ class MusicalTelemetryMapper:
             persistence=_finite(persistence),
             relative_intensity=_finite(relative_intensity),
             confidence=_finite(confidence),
+            first_sample_monotonic=times[0],
+            last_sample_monotonic=times[-1],
+            computed_at_monotonic=now,
+            refresh_interval_seconds=refresh_interval_seconds,
+            source_window_quality=source_window_quality,
+            reused=False,
         )
 
     def _normalize(
