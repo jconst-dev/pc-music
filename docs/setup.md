@@ -1,0 +1,100 @@
+# Instalação e execução
+
+## Requisitos
+
+- Python 3.12 de 64 bits. O projeto declara e valida somente Python `>=3.12,<3.13` nesta fase.
+- Windows nativo é o alvo para o caminho completo com áudio e telemetria do host. Linux/WSL2 atende desenvolvimento e testes headless; WSL2 expõe recursos do guest e não constitui acesso integral ao Windows hospedeiro.
+- O SoundFont e a biblioteca nativa FluidSynth são instalações externas configuradas pelo usuário. O projeto não inclui SoundFont padrão nem carrega os binários legados do repositório automaticamente.
+
+## Ambiente reproduzível
+
+O projeto mantém `uv.lock`; `uv sync --locked` instala a resolução fixada e falha se o manifesto divergir do lock. A versão do gerenciador prevista no projeto é `uv 0.13.13`. Instale essa ferramenta a partir do pacote oficial PyPI antes da sincronização.
+
+### Windows PowerShell
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install uv==0.13.13
+uv sync --locked
+```
+
+Para incluir a camada de áudio ou o adaptador NVIDIA, escolha explicitamente os extras:
+
+```powershell
+uv sync --locked --extra audio
+uv sync --locked --extra telemetry-advanced
+```
+
+É possível combinar ambos. `uv sync` inclui o grupo `dev` para Pytest e Ruff.
+
+### Linux / WSL2
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install uv==0.13.13
+uv sync --locked
+```
+
+Os testes de configuração e imports não requerem FluidSynth, SoundFont, GPU ou dispositivo de áudio. O extra de áudio só deve ser instalado quando a biblioteca nativa compatível e um SoundFont com licença verificada estiverem disponíveis.
+
+## FluidSynth e SoundFont
+
+FluidSynth não é instalado pelo pacote Python `pyfluidsynth`: esse pacote é o binding; o runtime nativo precisa estar instalado separadamente. Consulte a [página oficial de downloads do FluidSynth](https://www.fluidsynth.org/download/) e use uma distribuição oficial compatível com a arquitetura do Python. O FluidSynth upstream publica binários Windows e o código-fonte sob LGPL-2.1-or-later; a release atual encontrada durante esta fase é 2.6.3. O runtime oficial de Ubuntu 24.04 é disponibilizado como `libfluidsynth3` (2.3.4-1build3); para desenvolvimento nativo, `libfluidsynth-dev` também está disponível.
+
+No Windows, configure a pasta `bin` da instalação nativa verificada, não a pasta legada incluída neste repositório:
+
+```powershell
+$env:PC_MUSIC_NATIVE_LIBRARY_DIR = "C:\Program Files\FluidSynth\bin"
+$env:PC_MUSIC_SOUNDFONT = "C:\SoundFonts\GM-licensed.sf2"
+uv run hardware-pulse
+```
+
+No Ubuntu, o runtime do FluidSynth pode ser instalado pelo repositório oficial da distribuição:
+
+```bash
+sudo apt install libfluidsynth3
+```
+
+Para o pacote de desenvolvimento C:
+
+```bash
+sudo apt install libfluidsynth-dev
+```
+
+`Merlin.sf2` não está incluído no projeto, e a licença específica desse arquivo não foi confirmada. Escolha um SoundFont cuja origem e licença autorizem seu uso; informe um caminho absoluto por `PC_MUSIC_SOUNDFONT`. A configuração não procura um SoundFont por meio do SCAMP nem inventa uma alternativa silenciosa.
+
+## Configuração
+
+As variáveis de ambiente reconhecidas são:
+
+| Variável | Padrão | Validação/uso |
+|---|---:|---|
+| `PC_MUSIC_HOST` | `127.0.0.1` | Interface local por padrão. |
+| `PC_MUSIC_PORT` | `8321` | Inteiro entre 1 e 65535. |
+| `PC_MUSIC_SOUNDFONT` | sem valor | Caminho para arquivo existente e licenciado. |
+| `PC_MUSIC_NATIVE_LIBRARY_DIR` | sem valor | Diretório verificado; registrado antes do binding no Windows. |
+| `PC_MUSIC_AUDIO_DRIVER` | padrão FluidSynth | Driver da biblioteca nativa, quando necessário. |
+| `PC_MUSIC_AUDIO_DEVICE` | dispositivo padrão | Nome do dispositivo para o driver escolhido. |
+| `PC_MUSIC_SAMPLE_RATE` | `44100` | 8000 a 192000 Hz. |
+| `PC_MUSIC_BUFFER_SIZE` | `512` | 64 a 8192 frames (limites documentados pelo FluidSynth). |
+| `PC_MUSIC_TELEMETRY_INTERVAL` | `1.0` | 0.05 a 60 s; reservado à evolução do sampler na Fase 3. O loop legado ainda coleta a cada passo musical. |
+| `PC_MUSIC_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL`. |
+| `PC_MUSIC_BPM` | `80` | 1 a 300; valor musical legado. |
+| `PC_MUSIC_RESOURCE_ROOT` | diretório do pacote | Base estável para caminhos relativos; não depende do CWD. |
+
+Não há carregamento automático de arquivo `.env`; não coloque segredos no repositório. Caminhos relativos são resolvidos a partir de `PC_MUSIC_RESOURCE_ROOT` (ou do diretório do pacote se não definido).
+
+## Funcionamento sem internet
+
+Depois de instalar as dependências e recursos nativos necessários, o servidor e o dashboard não consultam CDNs. Chart.js foi substituído por Canvas nativo e as fontes usam fontes de sistema. `uv sync --locked` pode operar sem rede se as distribuições estiverem no cache local de `uv`; uma máquina isolada precisa receber previamente as wheels apropriadas para seu sistema/Python e o runtime nativo verificado.
+
+## Diagnóstico
+
+- `uv run pytest`: testes headless, sem abrir dispositivos de áudio ou acessar sensores reais.
+- `uv run ruff check .`: lint.
+- Se FluidSynth não carregar, confira a instalação nativa, a arquitetura 64 bits e `PC_MUSIC_NATIVE_LIBRARY_DIR` no Windows.
+- Se o áudio não inicializar em WSL2, registre isso como limitação do ambiente; não substitua por áudio ou telemetria simulados.

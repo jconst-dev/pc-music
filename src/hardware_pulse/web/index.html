@@ -5,8 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hardware Pulse | Real-time Monitor</title>
     <link rel="stylesheet" href="/static/style.css">
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=JetBrains+Mono&display=swap" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
     <div class="background-glow"></div>
@@ -39,15 +37,14 @@
                     <span class="value" id="cpu-total">--%</span>
                 </div>
                 <div class="mini-stat">
-                    <span class="label">Processing Flow</span>
-                    <span class="value" id="cpu-flow">-- Op/s</span>
+                    <span class="label">System Events</span>
+                    <span class="value" id="cpu-flow">-- events/s</span>
                 </div>
             </div>
             <div class="data-stream-container">
-                <div class="stream-label">Fluxo de Dados: <span id="cpu-flow-detail">0 B/s</span></div>
+                <div class="stream-label">Context switches + interrupts: <span id="cpu-flow-detail">indisponível</span></div>
                 <div class="stream-line"><div class="stream-particle" id="cpu-particle"></div></div>
             </div>
-            <div class="mini-binary-console" id="cpu-binary"></div>
             <div class="cores-grid" id="cpu-cores">
                 <!-- Cores dynamically populated -->
             </div>
@@ -69,10 +66,9 @@
                 <!-- RAM slots dynamic -->
             </div>
             <div class="data-stream-container">
-                <div class="stream-label">Transferência RAM: <span id="ram-flow-detail">0 B/s</span></div>
+                <div class="stream-label">Largura de banda: <span id="ram-flow-detail">indisponível</span></div>
                 <div class="stream-line"><div class="stream-particle ram" id="ram-particle"></div></div>
             </div>
-            <div class="mini-binary-console" id="ram-binary"></div>
             <div class="stats-list">
                 <div class="stat-item">
                     <span>Usada</span>
@@ -111,7 +107,6 @@
                     <div class="progress-fill" id="vram-fill" style="width: 0%"></div>
                 </div>
             </div>
-            <div class="mini-binary-console" id="gpu-binary" style="margin-top: 15px; color: #ff0055; border-color: rgba(255,0,85,0.2);"></div>
         </section>
 
         <!-- Disk Card -->
@@ -134,14 +129,14 @@
                     <div class="icon down">↓</div>
                     <div class="info">
                         <span class="label">DOWNLOAD</span>
-                        <span class="value" id="net-down">-- MB/s</span>
+                        <span class="value" id="net-down">-- MB entre atualizações</span>
                     </div>
                 </div>
                 <div class="net-direction">
                     <div class="icon up">↑</div>
                     <div class="info">
                         <span class="label">UPLOAD</span>
-                        <span class="value" id="net-up">-- MB/s</span>
+                        <span class="value" id="net-up">-- MB entre atualizações</span>
                     </div>
                 </div>
             </div>
