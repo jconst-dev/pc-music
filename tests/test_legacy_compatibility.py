@@ -16,6 +16,18 @@ def _load_legacy_server():
 compatibility_server = _load_legacy_server()
 
 
+def test_legacy_main_wrapper_keeps_launch_and_music_loop_exports() -> None:
+    path = Path(__file__).resolve().parents[1] / "main.py"
+    spec = importlib.util.spec_from_file_location("pc_music_legacy_main", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    assert callable(module.main)
+    assert callable(module.music_loop)
+
+
 def test_legacy_server_exports_and_two_argument_startup_are_preserved(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(

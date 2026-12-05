@@ -1,0 +1,152 @@
+import threading
+import time
+
+import pytest
+
+from hardware_pulse.application import ApplicationRuntime
+from hardware_pulse.config import AppConfig
+from hardware_pulse.music.composer_engine import ComposerEngine
+
+
+class StubMonitor:
+    def __init__(self) -> None:
+        self.started = 0
+        self.shutdowns = 0
+
+    def start(self) -> None:
+        self.started += 1
+
+    def get_detailed_stats(self) -> dict:
+        return {
+            "cpu": {"total_percent": 0},
+            "memory": {"virtual": {"percent": 0}},
+        }
+
+    def shutdown(self) -> None:
+        self.shutdowns += 1
+
+
+class StubAudio:
+    def __init__(self) -> None:
+        self.all_notes_off_calls = 0
+        self.shutdowns = 0
+
+    def update_effects(self, tension: float, state: str) -> None:
+        pass
+
+    def play_note(self, instrument: str, pitch: int, velocity: int) -> None:
+        pass
+
+    def stop_note(self, instrument: str, pitch: int) -> None:
+        pass
+
+    def all_notes_off(self) -> None:
+        self.all_notes_off_calls += 1
+
+    def shutdown(self) -> None:
+        self.shutdowns += 1
+
+
+class StubServer:
+    def __init__(self) -> None:
+        self.started = False
+        self.should_exit = False
+        self.force_exit = False
+
+    def run(self) -> None:
+        self.started = True
+        while not self.should_exit:
+            time.sleep(0.001)
+
+
+class FailingSequencer:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def run(self, stop_event: threading.Event) -> None:
+        raise RuntimeError("sequence failed")
+
+
+class InterruptingSequencer:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def run(self, stop_event: threading.Event) -> None:
+        raise KeyboardInterrupt
+
+
+def create_runtime(sequencer_factory):
+    monitor = StubMonitor()
+    audio = StubAudio()
+    composer = ComposerEngine(seed=5)
+    servers = []
+
+    def server_factory(*args):
+        server = StubServer()
+        servers.append(server)
+        return server
+
+    runtime = ApplicationRuntime(
+        AppConfig(),
+        monitor,
+        composer,
+        audio,
+        server_factory=server_factory,
+        sequencer_factory=sequencer_factory,
+        api_startup_timeout_seconds=1,
+    )
+    return runtime, monitor, audio, servers
+
+
+def test_runtime_cleans_up_components_and_threads_after_sequencer_exception() -> None:
+    runtime, monitor, audio, servers = create_runtime(FailingSequencer)
+
+    with pytest.raises(RuntimeError, match="sequence failed"):
+        runtime.run()
+
+    assert monitor.started == 1
+    assert monitor.shutdowns == 1
+    assert audio.all_notes_off_calls >= 2
+    assert audio.shutdowns == 1
+    assert servers[0].should_exit
+    assert runtime.server_thread is not None and not runtime.server_thread.is_alive()
+    assert runtime.scheduler is not None and not runtime.scheduler._worker.is_alive()
+
+
+def test_runtime_handles_keyboard_interrupt_and_stop_is_idempotent() -> None:
+    runtime, monitor, audio, servers = create_runtime(InterruptingSequencer)
+
+    runtime.run()
+    runtime.stop()
+
+    assert monitor.shutdowns == 1
+    assert audio.shutdowns == 1
+    assert servers[0].should_exit
+    assert runtime.server_thread is not None and not runtime.server_thread.is_alive()
+
+
+def test_api_server_failure_stops_music_and_releases_components() -> None:
+    runtime, monitor, audio, servers = create_runtime(FailingSequencer)
+
+    def failed_server_factory(*args):
+        class FailedServer:
+            started = False
+            should_exit = False
+            force_exit = False
+
+            def run(self) -> None:
+                raise OSError("port unavailable")
+
+        server = FailedServer()
+        servers.append(server)
+        return server
+
+    runtime.server_factory = failed_server_factory
+
+    with pytest.raises(RuntimeError, match="servidor da API não iniciou"):
+        runtime.run()
+
+    assert monitor.shutdowns == 1
+    assert audio.shutdowns == 1
+    assert runtime.scheduler is None
+    assert runtime.server_thread is not None and not runtime.server_thread.is_alive()

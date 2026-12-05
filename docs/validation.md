@@ -57,3 +57,63 @@ A camada nativa FluidSynth não foi executada. Os binários legados do repositó
 ## Pendências mantidas da Fase 0
 
 As medições dinâmicas de consumo do processo, tempo de coleta, jitter e erros do app continuam pendentes. Nenhum resultado headless desta fase as substitui. A compatibilidade completa com Windows nativo e áudio real também segue pendente de execução nesse host.
+
+---
+
+## Fase 2 — estabilização do motor existente
+
+**Data:** 2026-12-05
+
+**Ambiente:** o mesmo ambiente descrito acima: Ubuntu 24.04.3 em WSL2, x86-64, CPython 3.12.3. FluidSynth, SoundFont, dispositivo de áudio e NVML não foram inicializados.
+
+### Validações executadas
+
+```bash
+UV_CACHE_DIR=/tmp/pcmusic-uv-cache /tmp/uv-install/bin/uv sync --locked
+UV_CACHE_DIR=/tmp/pcmusic-uv-cache /tmp/uv-install/bin/uv lock --check
+UV_CACHE_DIR=/tmp/pcmusic-uv-cache /tmp/uv-install/bin/uv run pytest -q
+UV_CACHE_DIR=/tmp/pcmusic-uv-cache /tmp/uv-install/bin/uv run ruff check .
+git diff --check
+```
+
+- `uv sync --locked`: aprovado; 27 pacotes resolvidos, 22 conferidos no ambiente.
+- `uv lock --check`: aprovado; 27 pacotes na resolução travada.
+- `uv run pytest -q`: **85 passed**, sem skips quando executado fora da restrição de socket do sandbox. O teste de servidor cria conexão somente em loopback e encerra sem thread órfã. Dentro do sandbox padrão, o mesmo teste é pulado porque `socket()` recebe `Operation not permitted`; o teste isolado e a suite completa foram então executados com a permissão de execução local.
+- `uv run ruff check .`: aprovado, sem violações.
+- `git diff --check`: aprovado, sem erros de whitespace.
+- Pytest continua exibindo um `DeprecationWarning` transitivo de `opentelemetry._logs` importado pelo FastAPI instalado.
+
+Os 17 testes preexistentes foram preservados. A suite total aumentou para 85 testes aprovados.
+
+### Precisão lógica e medição monotônica
+
+Os testes de relógio manual verificam note-on/off, ordenação de simultâneos, retrigger no mesmo canal/pitch, cancelamento, mudança de BPM, política de eventos vencidos, pausa/retomada e liberação no shutdown. O teste de deriva percorre 256 passos (16 compassos/64 beats virtuais a 80 BPM) com 50 ms simulados de atraso de produção por passo e confirma que o deadline absoluto seguinte não acumula esse atraso. Esse é um resultado determinístico de lógica, não uma medida do relógio real.
+
+Uma execução separada de 60 segundos usou `time.monotonic()` real no scheduler e um sink sem áudio para que nenhuma biblioteca nativa ou dispositivo fosse aberto. Seed do compositor: 2026; BPM: 80; não houve callback de telemetria ou carga artificial. Observado:
+
+| Medida | Resultado observado |
+|---|---:|
+| Tempo de parede da execução | 60,099147 s |
+| Passos agendados / pulados | 321 / 0 |
+| Note-ons / note-offs enviados ao sink | 146 / 146 |
+| Note-ons atrasados descartados | 0 |
+| Amostras de atraso de despacho | 146 |
+| p95 / máximo de atraso de despacho | 0,000477029 s / 0,001681754 s |
+| Notas ativas após shutdown / falha do scheduler | 0 / nenhuma |
+
+Esses valores medem apenas despacho Python neste WSL2 com sink sem áudio e carga leve. Não medem CPU/RAM do aplicativo, custo de coleta, latência audível, jitter de driver, desempenho no Windows ou comportamento sob carga. Não são uma garantia de tempo real.
+
+### Alterações validadas e critérios da Fase 2
+
+| Critério | Estado | Evidência e limite |
+|---|---|---|
+| Progressões e voicings existentes coerentes | **Atendido estruturalmente** | Testes percorrem as quatro progressões e todos os acordes; Ebdim7 corrigido para Eb–Gb–A–C. A7alt usa b9/#5; C7alt usa b9/#9. Validação auditiva continua pendente. |
+| Estado inicial, primeiro acorde, contadores e seed | **Atendido** | Cmaj9 e passo 0 disponíveis antes da primeira iteração; passos emitidos, pulados e processados separados; beats, compassos e ciclo derivam da posição processada; seeds repetíveis em testes. |
+| Eventos musicais tipados e com limites | **Atendido** | `MusicalEvent` valida instrumentos/canais fixos, pitch 0–127, velocity 1–127, início finito não negativo e duração até 64 beats. |
+| Deadlines monotônicos, BPM, duração e atraso | **Atendido logicamente** | Relógio injetável, note-on/off independente, simultâneos, mudança de tempo, fila limitada, pausa, cancelamento e política de atraso cobertos por testes; timing real headless medido acima. Não é hard real-time. |
+| Retrigger, notas sobrepostas e liberação | **Atendido para o modelo MIDI atual** | Dono por canal/pitch, retrigger fecha a nota anterior, cancelamento fecha ativa, shutdown libera notas e envia CC 123. MIDI não distingue vozes simultâneas do mesmo pitch/canal; nessa colisão o retrigger encerra a anterior. |
+| Ciclo de vida, API e segurança do dashboard | **Atendido em teste headless** | Exceção/interrupção/shutdown idempotente, threads sem órfãos no teste local loopback, snapshot musical único, erro 503 e atualização DOM sem `innerHTML`. Nenhum backend nativo foi aberto. |
+| Sessão contínua de 30 min no host com áudio | **Pendente/bloqueado pelo ambiente** | Não existe SoundFont com licença/origem confirmada e FluidSynth/dispositivo de áudio nativos não foram validados; não executar binários antigos não verificados. A sessão headless de 60 s não substitui esse aceite. |
+| Windows, áudio real, jitter de dispositivo e consumo sob carga | **Pendente** | Exige Windows nativo, dependências/banco de som verificados e reprodução real. Não foram inventadas métricas. |
+
+Nenhum binário antigo, DLL, SoundFont ou dado de telemetria simulado foi executado/apresentado como sinal real. O sink vazio foi usado exclusivamente para cronometrar o scheduler headless; não representa um backend instalado nem reprodução.
