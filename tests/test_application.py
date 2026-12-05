@@ -1,11 +1,14 @@
 import threading
 import time
+from datetime import datetime, timezone
 
 import pytest
 
 from hardware_pulse.application import ApplicationRuntime
 from hardware_pulse.config import AppConfig
 from hardware_pulse.music.composer_engine import ComposerEngine
+from hardware_pulse.telemetry.collectors.system import detect_environment
+from hardware_pulse.telemetry.models import TelemetrySnapshot
 
 
 class StubMonitor:
@@ -16,11 +19,16 @@ class StubMonitor:
     def start(self) -> None:
         self.started += 1
 
-    def get_detailed_stats(self) -> dict:
-        return {
-            "cpu": {"total_percent": 0},
-            "memory": {"virtual": {"percent": 0}},
-        }
+    def get_snapshot(self) -> TelemetrySnapshot:
+        now = time.monotonic()
+        return TelemetrySnapshot(
+            0,
+            now,
+            datetime.now(timezone.utc),
+            detect_environment(),
+            (),
+            (),
+        )
 
     def shutdown(self) -> None:
         self.shutdowns += 1

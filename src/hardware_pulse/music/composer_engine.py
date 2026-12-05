@@ -5,10 +5,14 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 from threading import RLock
-from typing import Any
 
 from hardware_pulse.config import MusicConfig
 from hardware_pulse.music.events import MusicalEvent
+from hardware_pulse.telemetry.models import (
+    MetricKind,
+    MetricStatus,
+    TelemetrySnapshot,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +32,8 @@ class CompositionSnapshot:
     cycles_completed: int
     next_step_index: int
     next_beat_position: float
+    telemetry_available: bool = False
+    telemetry_metrics_used: tuple[str, ...] = ()
 
 
 class ComposerEngine:
@@ -71,6 +77,8 @@ class ComposerEngine:
         self.bpm = (config or MusicConfig()).bpm
         self.state = "IDLE"
         self.tension = 0.0
+        self.telemetry_available = False
+        self.telemetry_metrics_used: tuple[str, ...] = ()
         self.section = "INTRO"
         self.current_prog_index = 0
         self.current_chord_index = 0
@@ -107,16 +115,49 @@ class ComposerEngine:
                 cycles_completed=measures // 4,
                 next_step_index=self._steps_processed % 16,
                 next_beat_position=self._steps_processed / 4,
+                telemetry_available=self.telemetry_available,
+                telemetry_metrics_used=self.telemetry_metrics_used,
             )
 
-    def update_composition_state(self, metrics: dict[str, Any]) -> str:
+    def update_composition_state(self, snapshot: TelemetrySnapshot) -> str:
+        if not isinstance(snapshot, TelemetrySnapshot):
+            raise TypeError("O compositor requer um TelemetrySnapshot do sampler.")
         with self._lock:
-            cpu = metrics["cpu"]["total_percent"]
-            ram = metrics["memory"]["virtual"]["percent"]
-            gpu_metrics = metrics.get("gpu")
-            gpu = gpu_metrics[0].get("utilization", {}).get("gpu", 0) if gpu_metrics else 0
+            values: dict[str, float] = {}
+            for metric in snapshot.metrics:
+                if (
+                    metric.status != MetricStatus.AVAILABLE
+                    or metric.kind != MetricKind.GAUGE
+                    or metric.unit != "percent"
+                    or isinstance(metric.value, bool)
+                    or not isinstance(metric.value, (int, float))
+                ):
+                    continue
+                value = max(0.0, min(100.0, float(metric.value)))
+                if metric.name == "cpu.utilization.total_percent":
+                    values["cpu"] = value
+                elif metric.name == "memory.used_percent":
+                    values["memory"] = value
+                elif metric.name == "gpu.utilization_percent":
+                    values.setdefault("gpu_sum", 0.0)
+                    values["gpu_sum"] += value
+                    values["gpu_count"] = values.get("gpu_count", 0.0) + 1
 
-            self.tension = (cpu * 0.4) + (ram * 0.3) + (gpu * 0.3)
+            if values.get("gpu_count", 0) > 0:
+                values["gpu"] = values["gpu_sum"] / values["gpu_count"]
+            weights = {"cpu": 0.4, "memory": 0.3, "gpu": 0.3}
+            available = {name: weights[name] for name in weights if name in values}
+            if not available:
+                self.telemetry_available = False
+                self.telemetry_metrics_used = ()
+                return self.state
+
+            total_weight = sum(available.values())
+            self.tension = (
+                sum(values[name] * weight for name, weight in available.items()) / total_weight
+            )
+            self.telemetry_available = True
+            self.telemetry_metrics_used = tuple(available)
             if self.tension < 15:
                 self.state = "IDLE"
             elif self.tension < 50:

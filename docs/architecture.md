@@ -1,64 +1,69 @@
-# Arquitetura após a Fase 2
+# Arquitetura após a Fase 3
 
 ## Organização
 
 ```text
 src/hardware_pulse/
 ├── application.py               # inicialização e encerramento coordenado
-├── config.py                    # AppConfig e MusicConfig validadas
-├── contracts.py                 # contratos estruturais existentes
-├── api/server.py                # fábrica FastAPI e servidor Uvicorn
+├── config.py                    # configuração validada e intervalos por categoria
+├── contracts.py                 # interfaces de telemetria, composição e áudio
+├── api/server.py                # FastAPI lê snapshots já publicados
 ├── audio/audio_engine.py        # backend MIDI FluidSynth opcional
 ├── music/
-│   ├── composer_engine.py        # compositor procedural legado, corrigido
+│   ├── composer_engine.py        # compositor procedural legado, alimentado por snapshots
 │   ├── events.py                 # evento MIDI validado e baseado em beats
 │   ├── scheduler.py              # deadlines monotônicos, note-on/off e cancelamento
 │   └── sequencer.py              # produtor de passos sem sleeps acumulativos
-├── telemetry/system_monitor.py   # coletor legado com ciclo NVML explícito
-└── web/                          # dashboard empacotado
+├── telemetry/
+│   ├── models.py                 # amostras, estados, capabilities e snapshots imutáveis
+│   ├── sampler.py                # workers independentes, histórico e lifecycle
+│   ├── system_monitor.py         # fachada de compatibilidade sobre o sampler
+│   └── collectors/               # coletores por subsistema, sem inicialização em import
+└── web/                          # dashboard local e offline
 ```
 
-Os wrappers no diretório raiz preservam os imports e a inicialização antigos. O layout `src/` continua sendo a implementação oficial.
+Os wrappers no diretório raiz preservam imports de versões anteriores. `src/` é a implementação oficial.
 
 ## Fluxo e responsabilidades
 
 ```mermaid
 flowchart LR
     C[Configuração] --> R[ApplicationRuntime]
-    R --> T[SystemMonitor]
-    R --> M[ComposerEngine]
-    R --> A[AudioEngine MIDI]
-    R --> API[FastAPI / Uvicorn]
+    R --> T[TelemetrySampler]
+    T --> CPU[CPU / memória / rede / disco]
+    T --> DEV[GPU / sensores / bateria / sistema / processo]
+    CPU --> S[Snapshots imutáveis e histórico limitado]
+    DEV --> S
+    S --> M[ComposerEngine]
+    S --> API[FastAPI]
     M --> Q[MusicalEvent em beats]
-    Q --> S[CompositionSequencer]
-    S --> D[MusicalScheduler monotônico]
-    D --> A
-    API --> T
-    API -->|snapshot musical coerente| M
+    Q --> SEQ[CompositionSequencer]
+    SEQ --> SCH[MusicalScheduler monotônico]
+    SCH --> A[AudioEngine MIDI]
     API --> W[Dashboard local]
 ```
 
-- **Configuração:** `AppConfig.from_env()` continua responsável por host/porta loopback, dispositivo e parâmetros de áudio, SoundFont e logging. Os parâmetros musicais existentes são entregues ao compositor.
-- **Composição:** `ComposerEngine` mantém as quatro progressões e os padrões existentes. A seed opcional torna a sequência reprodutível para o mesmo padrão de passos e de saltos.
-- **Eventos:** `MusicalEvent` valida identificador, instrumento/canal atribuído, pitch MIDI, velocity e posição/duração positivas em beats antes do envio ao scheduler.
-- **Sequenciamento:** `CompositionSequencer` emite passos de semicolcheia contra deadlines absolutos. Quando o produtor perde passos antigos, avança a posição harmônica e descarta a execução musical vencida em vez de gerar uma rajada.
-- **Agendamento:** `MusicalScheduler` converte beats em instantes pelo BPM e relógio monotônico, envia note-on e note-off em uma única fila ordenada e limita note-ons atrasados. O backend MIDI é chamado por uma thread worker quando o scheduler está em modo normal.
-- **Áudio:** `AudioEngine` mantém o driver MIDI legado, associa cada papel a um canal fixo e oferece CC 123 como liberação de emergência. A cadeia Pedalboard herdada ainda não processa blocos PCM neste projeto; esta fase não implementa esse pipeline.
-- **Telemetria:** `SystemMonitor` continua síncrono. A aplicação atualiza o compositor após cada passo e `/api/stats` ainda consulta o monitor por requisição. O sampler compartilhado e desacoplado do sequenciador permanecem para a Fase 3.
-- **API/UI:** o endpoint inclui um snapshot imutável do compositor, responde 503 quando a coleta/serialização falha e o dashboard insere textos externos por `textContent`/construção de nós, sem `innerHTML`.
+- **Sampler:** inicia explicitamente com o runtime. Cada coletor tem no máximo um worker e uma coleta em andamento; atrasos pulam deadlines vencidos sem rajadas. Erros de um coletor não encerram os demais. Chamadas de sistema síncronas não podem ser interrompidas de forma portátil; o shutdown usa prazo de join e registra workers que permaneçam bloqueados.
+- **Snapshots:** cada publicação é uma visão consistente e imutável do conjunto de medições conhecidas. Métricas preservam seus próprios timestamps, fonte, unidade, escopo, dispositivo e estado. O histórico padrão limita-se a 600 snapshots e não há banco de dados.
+- **Composição:** o compositor recebe somente `TelemetrySnapshot`, no início e na atualização dos passos. Considera métricas percentuais com estado `AVAILABLE`, renormaliza os pesos entre CPU, memória e média das GPUs disponíveis. Se nenhuma delas estiver disponível, preserva estado, tensão e seção anteriores, marca telemetria como indisponível e não introduz zeros.
+- **API:** `/api/stats` lê uma vez `TelemetrySampler.get_snapshot()` e serializa valores, estados, fontes, unidades, timestamps, idade e escopo. Não chama coletores. Antes da primeira publicação, responde com `initialized: false`, capacidades em aquecimento e lista de métricas vazia. A API continua em loopback por padrão.
+- **Dashboard:** consome o contrato de snapshots, mostra taxas coletadas pelo sampler, escopo e estado de cada leitura. Não calcula taxas de rede no navegador, não enumera conexões, não usa linhas ou pontos artificiais como medições e permanece local/offline.
+- **Monitor legado:** `SystemMonitor` é apenas uma fachada de compatibilidade; sua serialização não inicia coleta. A função de compatibilidade de uso único inicia o sampler explicitamente e espera pela primeira publicação por até dois segundos.
+- **Música e áudio:** progressões, voicings, eventos, scheduler, backend MIDI e semântica de encerramento da Fase 2 permanecem. O compositor não ganha ainda teoria musical geral, mapeamento avançado ou novas estruturas.
 
 ## Ciclo de vida
 
-`ApplicationRuntime` inicializa o monitor, obtém um estado inicial, sobe o servidor e inicia o scheduler/sequenciador. No encerramento, sinaliza cancelamento, para o scheduler, solicita parada do servidor, libera notas, encerra o backend de áudio e chama `SystemMonitor.shutdown()`. A limpeza é idempotente e também ocorre após exceções e `KeyboardInterrupt`. As threads do servidor e do scheduler são não-daemon e recebem join com limite; uma biblioteca nativa bloqueada além do prazo ainda pode impedir o encerramento completo.
+`ApplicationRuntime` inicia o sampler, lê seu snapshot inicial, sobe o servidor e inicia scheduler/sequenciador. No encerramento, sinaliza o runtime, para o scheduler, solicita parada do servidor, libera notas, fecha o backend de áudio e encerra os coletores. Threads próprias não são daemon e recebem join limitado. NVML é importado/inicializado somente no início do seu coletor; seus erros de inicialização e encerramento não são propagados para os demais coletores. FluidSynth e Pedalboard continuam sob inicialização explícita do backend de áudio.
 
-O monitor e o runtime chamam `start()` em sequência, mas `SystemMonitor.start()` é idempotente. NVML só é importado/inicializado nesse método. O driver FluidSynth/Pedalboard só é importado ao construir `AudioEngine`.
+O número de threads de telemetria acompanha o número de categorias (11 no conjunto padrão), com pelo menos um worker por categoria para que consultas lentas não bloqueiem os demais. O coletor do processo mede a CPU, RSS, memória virtual e threads do próprio Hardware Pulse; CPU de processo é percentual de um núcleo lógico e pode exceder 100% em execução multicore.
 
 ## Limites e segurança
 
-- O bind padrão da API permanece em `127.0.0.1`; não há autenticação nem proteção para exposição remota. A API não adiciona comandos de controle musical.
-- O dashboard não transforma strings vindas do ambiente ou da API em HTML executável.
-- Coleta por requisição e atualização musical síncrona podem atrasar o produtor. O scheduler descarta eventos vencidos e não oferece garantia hard real-time.
-- Nenhuma biblioteca nativa, DLL, SoundFont ou dispositivo de áudio foi carregado nesta validação. Não se afirma playback, latência do dispositivo ou eficácia audível dos efeitos.
-- A matriz de compatibilidade efetivamente validada continua restrita a Ubuntu 24.04.3 em WSL2, x86-64, CPython 3.12.3, headless. Windows nativo e áudio real seguem pendentes.
+- O bind padrão continua em `127.0.0.1`; não há autenticação nem comandos HTTP de controle musical.
+- A coleta usa contadores e sensores agregados. Não lê payloads, conexões, conteúdo de RAM de outros processos, teclas ou credenciais. Partições repetidas são deduplicadas para capacidade, e mountpoints não entram no snapshot.
+- WSL2 é identificado como `wsl_guest`. As leituras representam o namespace Linux do guest e não são apresentadas como inventário físico completo do Windows. Ponte para Windows, ETW e PMU permanecem fora desta fase.
+- Falta de `pynvml` ou driver NVIDIA é representada como indisponibilidade; capacidades AMD e Intel ficam explicitamente `UNSUPPORTED`. Nenhum valor substituto é gerado.
+- A coleta de métricas e o sequenciador são best-effort Python. O scheduler não é hard real-time; a execução sem driver não comprova playback, latência de dispositivo ou qualidade audível.
+- A única plataforma executada nesta fase continua Ubuntu 24.04.3 em WSL2, x86-64 e CPython 3.12.3. Windows nativo, outros Linux e áudio real não foram validados.
 
-O modelo de beats, deadlines, política de atrasos, contagem e voicings está em [music-scheduler.md](music-scheduler.md). Evidências e comandos de validação estão em [validation.md](validation.md).
+Os contratos, métricas, fontes, unidades e intervalos estão em [telemetry.md](telemetry.md). A temporização musical e os voicings estão em [music-scheduler.md](music-scheduler.md); resultados de teste e benchmark estão em [validation.md](validation.md).

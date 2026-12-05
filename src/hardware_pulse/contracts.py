@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Protocol
 
 from hardware_pulse.music.events import MusicalEvent
+from hardware_pulse.telemetry.models import TelemetrySnapshot
 
-MetricSnapshot = Mapping[str, Any]
 # Retained for callers of the pre-scheduler contract.
 NoteEvent = tuple[str, int, int]
 
@@ -15,7 +14,7 @@ NoteEvent = tuple[str, int, int]
 class TelemetryCollector(Protocol):
     def start(self) -> None: ...
 
-    def get_detailed_stats(self) -> dict[str, Any]: ...
+    def get_snapshot(self) -> TelemetrySnapshot: ...
 
     def shutdown(self) -> None: ...
 
@@ -25,7 +24,7 @@ class CompositionEngine(Protocol):
     state: str
     tension: float
 
-    def update_composition_state(self, metrics: MetricSnapshot) -> str: ...
+    def update_composition_state(self, snapshot: TelemetrySnapshot) -> str: ...
 
     def get_next_step(self, step_index: int) -> list[MusicalEvent]: ...
 

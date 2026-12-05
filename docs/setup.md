@@ -81,12 +81,23 @@ As variáveis de ambiente reconhecidas são:
 | `PC_MUSIC_AUDIO_DEVICE` | dispositivo padrão | Nome do dispositivo para o driver escolhido. |
 | `PC_MUSIC_SAMPLE_RATE` | `44100` | 8000 a 192000 Hz. |
 | `PC_MUSIC_BUFFER_SIZE` | `512` | 64 a 8192 frames (limites documentados pelo FluidSynth). |
-| `PC_MUSIC_TELEMETRY_INTERVAL` | `1.0` | 0.05 a 60 s; reservado à evolução do sampler na Fase 3. O loop legado ainda coleta a cada passo musical. |
+| `PC_MUSIC_TELEMETRY_CPU_INTERVAL` | `0.25` | Intervalo do coletor CPU em segundos; faixa comum 0.05 a 3600 s. |
+| `PC_MUSIC_TELEMETRY_MEMORY_INTERVAL` | `0.5` | Intervalo de RAM e swap. |
+| `PC_MUSIC_TELEMETRY_NETWORK_INTERVAL` | `0.25` | Intervalo dos contadores de rede. |
+| `PC_MUSIC_TELEMETRY_STORAGE_IO_INTERVAL` | `0.25` | Intervalo dos contadores de I/O. |
+| `PC_MUSIC_TELEMETRY_GPU_INTERVAL` | `0.5` | Intervalo de GPU/NVML. |
+| `PC_MUSIC_TELEMETRY_PROCESS_INTERVAL` | `1.0` | Intervalo de CPU/RSS/threads do Hardware Pulse. |
+| `PC_MUSIC_TELEMETRY_SENSORS_INTERVAL` | `2.0` | Intervalo de temperatura e ventoinhas. |
+| `PC_MUSIC_TELEMETRY_BATTERY_INTERVAL` | `5.0` | Intervalo da bateria. |
+| `PC_MUSIC_TELEMETRY_STORAGE_CAPACITY_INTERVAL` | `30.0` | Intervalo de capacidade dos volumes. |
+| `PC_MUSIC_TELEMETRY_INTERVAL` | sem valor | Compatibilidade: se definido, aplica o intervalo a cada categoria que não tenha uma variável específica. |
 | `PC_MUSIC_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL`. |
 | `PC_MUSIC_BPM` | `80` | 1 a 300; valor musical legado. |
 | `PC_MUSIC_RESOURCE_ROOT` | diretório do pacote | Base estável para caminhos relativos; não depende do CWD. |
 
 Não há carregamento automático de arquivo `.env`; não coloque segredos no repositório. Caminhos relativos são resolvidos a partir de `PC_MUSIC_RESOURCE_ROOT` (ou do diretório do pacote se não definido).
+
+O comando `hardware-pulse` inicia os coletores independentes. A API não inicia nem dispara coletas por requisição. A função legada `get_detailed_stats()` é uma leitura de compatibilidade do snapshot do sampler; no runtime normal a aplicação consome `TelemetrySnapshot` diretamente. Os intervalos candidatos e seus custos observados estão em [telemetry.md](telemetry.md).
 
 ## Funcionamento sem internet
 

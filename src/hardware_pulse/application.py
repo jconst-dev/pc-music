@@ -14,7 +14,7 @@ from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryC
 from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
-from hardware_pulse.telemetry.system_monitor import SystemMonitor
+from hardware_pulse.telemetry.sampler import TelemetrySampler
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,8 @@ def music_loop(
     """Compatibility loop backed by the deadline scheduler; caller owns shutdown."""
     stop = stop_event or threading.Event()
     if monitor is not None:
-        composer.update_composition_state(monitor.get_detailed_stats())
+        monitor.start()
+        composer.update_composition_state(monitor.get_snapshot())
         engine.update_effects(composer.tension, composer.state)
 
     scheduler = MusicalScheduler(engine, composer.bpm)
@@ -37,7 +38,7 @@ def music_loop(
 
     def update_for_next_step() -> None:
         if monitor is not None:
-            composer.update_composition_state(monitor.get_detailed_stats())
+            composer.update_composition_state(monitor.get_snapshot())
             engine.update_effects(composer.tension, composer.state)
 
     sequencer = CompositionSequencer(
@@ -95,7 +96,7 @@ class ApplicationRuntime:
 
         try:
             self.monitor.start()
-            self.composer.update_composition_state(self.monitor.get_detailed_stats())
+            self.composer.update_composition_state(self.monitor.get_snapshot())
             self.audio.update_effects(self.composer.tension, self.composer.state)
 
             self._start_api_server()
@@ -155,10 +156,10 @@ class ApplicationRuntime:
         try:
             self.monitor.shutdown()
         except Exception:
-            logger.exception("Falha ao encerrar o monitor de hardware.")
+            logger.exception("Falha ao encerrar o sampler de telemetria.")
 
     def _update_for_next_step(self) -> None:
-        self.composer.update_composition_state(self.monitor.get_detailed_stats())
+        self.composer.update_composition_state(self.monitor.get_snapshot())
         self.audio.update_effects(self.composer.tension, self.composer.state)
 
     def _start_api_server(self) -> None:
@@ -215,12 +216,11 @@ def main(config: AppConfig | None = None) -> None:
         level=settings.logging_level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    monitor = SystemMonitor()
+    monitor = TelemetrySampler(settings.telemetry_intervals)
     audio: AudioEngine | None = None
     runtime: ApplicationRuntime | None = None
 
     try:
-        monitor.start()
         composer = ComposerEngine(settings.music)
         audio = AudioEngine(settings)
         runtime = ApplicationRuntime(settings, monitor, composer, audio)

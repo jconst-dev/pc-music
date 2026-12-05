@@ -39,6 +39,12 @@ Política de atraso:
 
 O scheduler pode ser pausado e retomado. A pausa congela o beat, envia note-off para notas sustentadas e descarta a continuação dessas sustentações; eventos ainda pendentes têm deadlines deslocados pelo tempo parado. Não há endpoint HTTP para controle nesta fase.
 
+## Entrada de telemetria do compositor
+
+Desde a Fase 3, `ComposerEngine.update_composition_state` aceita somente um `TelemetrySnapshot` publicado pelo sampler. O compositor usa utilização CPU e RAM em percentual, além da média aritmética das GPUs individuais com leitura `AVAILABLE`; as ponderações atuais (0,4/0,3/0,3) são renormalizadas sobre as fontes presentes. Estados `WARMING_UP`, `UNAVAILABLE`, `UNSUPPORTED`, `PERMISSION_DENIED`, `ERROR` e `STALE` não são convertidos em zero. Se nenhuma fonte elegível existir, tensão, estado e seção anteriores ficam preservados e o snapshot musical informa `telemetry_available=false`. Essa adaptação mantém o comportamento musical atual, não é ainda o mapeamento de features da Fase 5.
+
+O compositor e o endpoint `/api/stats` leem snapshots publicados; nenhum deles chama diretamente um coletor. Assim, leituras HTTP e passos musicais não determinam a frequência de coleta. Veja o contrato detalhado em [telemetry.md](telemetry.md).
+
 Este é um scheduler Python de melhor esforço, não hard real-time. O snapshot do scheduler guarda uma janela limitada de até 8192 amostras de atraso de note-on e informa máximo, p95 e número acumulado de amostras. Esses valores descrevem despacho do scheduler no host e não latência ou jitter do dispositivo de áudio.
 
 ## Propriedade e liberação de notas

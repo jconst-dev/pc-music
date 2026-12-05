@@ -1,24 +1,11 @@
-let cpuHistory = Array(30).fill(0);
-let lastNetIO = null;
-let lastCpuStats = null;
-let lastUpdate = null;
+const cpuHistory = [];
 let cpuCanvas;
 let cpuContext;
+let requestPending = false;
 
 function text(id, value) {
     const element = document.getElementById(id);
     if (element) element.textContent = String(value);
-}
-
-function numberOrNull(value) {
-    if (value === null || value === undefined || value === '') return null;
-    const number = Number(value);
-    return Number.isFinite(number) ? number : null;
-}
-
-function percentage(value) {
-    const number = numberOrNull(value);
-    return number === null ? 0 : Math.max(0, Math.min(100, number));
 }
 
 function makeElement(tag, className, label) {
@@ -28,205 +15,302 @@ function makeElement(tag, className, label) {
     return element;
 }
 
-async function fetchStats() {
-    try {
-        const response = await fetch('/api/stats', { headers: { Accept: 'application/json' } });
-        if (!response.ok) {
-            let detail = `HTTP ${response.status}`;
-            try {
-                const body = await response.json();
-                if (body.detail) detail = body.detail;
-            } catch (_) {
-                // Keep the HTTP status when the response has no JSON body.
-            }
-            throw new Error(detail);
-        }
-        updateUI(await response.json());
-    } catch (error) {
-        console.error('Erro ao buscar estatísticas:', error);
-        text('uptime', 'Status: Offline');
-        text('last-update', `Dados indisponíveis: ${error.message}`);
+function metricIndex(snapshot) {
+    const index = new Map();
+    for (const sample of snapshot?.metrics || []) {
+        index.set(`${sample.name}\u0000${sample.device_id || ''}`, sample);
     }
+    return index;
 }
 
-function updateUI(data) {
-    if (!data || !data.cpu || !data.memory || !data.disk || !data.network) {
-        throw new Error('A API retornou um snapshot incompleto.');
+function getMetric(index, name, deviceId = null) {
+    return index.get(`${name}\u0000${deviceId || ''}`) || null;
+}
+
+function formatMetric(sample, formatter = (value) => String(value)) {
+    if (!sample) return 'aguardando amostra';
+    if (sample.status === 'AVAILABLE') return formatter(sample.value);
+    if (sample.status === 'STALE' && sample.value !== null) {
+        return `${formatter(sample.value)} (desatualizado)`;
     }
+    return `indisponível (${sample.status.toLowerCase()})`;
+}
 
-    const music = data.music;
-    text('last-update', music
-        ? `Estado: ${music.state} | Acorde: ${music.current_chord}`
-        : 'Estado musical indisponível');
-    text('uptime', music
-        ? `Status: Online | Tensão musical: ${Math.round(music.tension)}%`
-        : 'Status: Online | Estado musical indisponível');
-
-    const cpu = data.cpu;
-    const cpuTotal = numberOrNull(cpu.total_percent);
-    text('cpu-total', cpuTotal === null ? 'indisponível' : `${cpuTotal.toFixed(1)}%`);
-    text('cpu-model', `Cores: ${cpu.count_logical ?? '--'} (L) / ${cpu.count_physical ?? '--'} (P)`);
-
-    const now = performance.now();
-    const elapsed = lastUpdate === null ? 0 : (now - lastUpdate) / 1000;
-    const cpuStats = cpu.stats;
-    if (lastCpuStats && cpuStats && elapsed > 0) {
-        const contextCurrent = numberOrNull(cpuStats.ctx_switches);
-        const contextPrevious = numberOrNull(lastCpuStats.ctx_switches);
-        const interruptCurrent = numberOrNull(cpuStats.interrupts);
-        const interruptPrevious = numberOrNull(lastCpuStats.interrupts);
-        const validCounters = contextCurrent !== null && contextPrevious !== null
-            && interruptCurrent !== null && interruptPrevious !== null;
-        const contextDelta = validCounters ? contextCurrent - contextPrevious : null;
-        const interruptDelta = validCounters ? interruptCurrent - interruptPrevious : null;
-        const eventRate = (contextDelta + interruptDelta) / elapsed;
-        const validRate = validCounters && Number.isFinite(eventRate)
-            && contextDelta >= 0 && interruptDelta >= 0;
-        text('cpu-flow', validRate ? `${(eventRate / 1000).toFixed(1)}k events/s` : 'indisponível');
-        text('cpu-flow-detail', validRate ? `${Math.round(eventRate)} events/s` : 'indisponível');
-        if (validRate) {
-            const speed = Math.max(0.1, 2 - (eventRate / 500000));
-            document.getElementById('cpu-particle').style.animationDuration = `${speed}s`;
-        }
-    } else {
-        text('cpu-flow', 'indisponível');
-        text('cpu-flow-detail', 'aguardando contadores');
-    }
-    lastCpuStats = cpuStats || null;
-    lastUpdate = now;
-
-    if (cpuTotal === null) {
-        text('cpu-total', 'indisponível');
-    } else {
-        updateCpuChart(cpuTotal);
-    }
-    updateCpuCores(Array.isArray(cpu.per_core_percent) ? cpu.per_core_percent : []);
-
-    const ram = data.memory.virtual;
-    if (ram) {
-        const ramPercent = numberOrNull(ram.percent);
-        text('ram-percent', ramPercent === null ? 'indisponível' : `${Math.round(ramPercent)}%`);
-        text('ram-used', formatBytes(ram.used));
-        text('ram-available', formatBytes(ram.available));
-        text('ram-total', formatBytes(ram.total));
-        document.getElementById('ram-progress').style.strokeDasharray = `${percentage(ramPercent)}, 100`;
-    }
-    text('ram-flow-detail', 'indisponível: contador não coletado');
-    updateRamSlots(data.memory.slots);
-
-    updateGpu(data.gpu);
-    updateDisks(data.disk.usage);
-    updateNetwork(data.network.io_counters);
-    text('net-conn', data.network.connections_count ?? 'indisponível');
+function finiteValue(sample) {
+    if (!sample || sample.status !== 'AVAILABLE' || typeof sample.value !== 'number') return null;
+    return Number.isFinite(sample.value) ? sample.value : null;
 }
 
 function formatBytes(value) {
-    const number = numberOrNull(value);
-    return number === null ? 'indisponível' : `${(number / (1024 ** 3)).toFixed(1)} GB`;
-}
-
-function updateRamSlots(slots) {
-    const container = document.getElementById('ram-slots-container');
-    const items = [];
-    if (Array.isArray(slots)) {
-        slots.forEach((slot, index) => {
-            const row = makeElement('div', 'stat-item ram-slot-item');
-            const locator = makeElement('span', '', `Pente ${index + 1} (${slot.DeviceLocator ?? 'local não informado'})`);
-            const capacity = numberOrNull(slot.Capacity);
-            const speed = numberOrNull(slot.Speed);
-            const details = capacity === null
-                ? 'capacidade indisponível'
-                : `${(capacity / (1024 ** 3)).toFixed(0)} GB${speed === null ? '' : ` @ ${speed} MHz`}`;
-            row.append(locator, makeElement('span', '', details));
-            items.push(row);
-        });
+    if (typeof value !== 'number' || !Number.isFinite(value)) return 'indisponível';
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let size = value;
+    let unitIndex = 0;
+    while (Math.abs(size) >= 1024 && unitIndex < units.length - 1) {
+        size /= 1024;
+        unitIndex += 1;
     }
-    container.replaceChildren(...items);
+    return `${size.toFixed(unitIndex === 0 ? 0 : 1)} ${units[unitIndex]}`;
 }
 
-function updateGpu(gpus) {
-    const section = document.getElementById('gpu-section');
-    section.style.display = 'block';
-    if (!Array.isArray(gpus) || gpus.length === 0) {
-        text('gpu-name', 'Indisponível');
-        text('gpu-util', '--');
-        text('gpu-temp', '--');
-        text('vram-used', '--');
-        text('vram-total', '--');
-        document.getElementById('vram-fill').style.width = '0%';
-        return;
+function formatRate(sample) {
+    return formatMetric(sample, (value) => `${formatBytes(value)}/s`);
+}
+
+function formatPercent(sample) {
+    return formatMetric(sample, (value) => `${Number(value).toFixed(1)}%`);
+}
+
+function formatCounterRate(sample, unit = 'eventos/s') {
+    return formatMetric(sample, (value) => `${Number(value).toFixed(1)} ${unit}`);
+}
+
+function renderRows(containerId, rows) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.replaceChildren(...rows.map(([label, value]) => {
+        const row = makeElement('div', 'stat-item');
+        row.append(makeElement('span', '', label), makeElement('span', '', value));
+        return row;
+    }));
+}
+
+function listDeviceIds(index, prefix, metricName) {
+    const ids = [];
+    for (const sample of index.values()) {
+        if (sample.name === metricName && sample.device_id?.startsWith(prefix)) ids.push(sample.device_id);
     }
-
-    const gpu = gpus[0];
-    const utilization = numberOrNull(gpu.utilization?.gpu);
-    const temperature = numberOrNull(gpu.temperature);
-    const used = numberOrNull(gpu.memory?.used);
-    const total = numberOrNull(gpu.memory?.total);
-    text('gpu-name', gpu.name ?? 'Nome indisponível');
-    text('gpu-util', utilization === null ? 'indisponível' : `${utilization}%`);
-    text('gpu-temp', temperature === null ? 'indisponível' : `${temperature}°C`);
-    text('vram-used', formatBytes(used));
-    text('vram-total', formatBytes(total));
-    const fill = total && used !== null ? percentage((used / total) * 100) : 0;
-    document.getElementById('vram-fill').style.width = `${fill}%`;
+    return [...new Set(ids)].sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
 }
 
-function updateDisks(usage) {
-    const container = document.getElementById('disk-list');
-    const rows = [];
-    if (usage && typeof usage === 'object') {
-        Object.entries(usage).forEach(([mount, disk]) => {
-            const item = makeElement('div', 'disk-item');
-            const info = makeElement('div', 'disk-info');
-            const used = numberOrNull(disk.used);
-            const total = numberOrNull(disk.total);
-            const usedText = used === null ? 'indisponível' : `${(used / (1024 ** 3)).toFixed(0)} GB`;
-            const totalText = total === null ? 'indisponível' : `${(total / (1024 ** 3)).toFixed(0)} GB`;
-            info.append(makeElement('span', '', mount), makeElement('span', '', `${usedText} / ${totalText}`));
+function capability(snapshot, name) {
+    return (snapshot?.capabilities || []).find((item) => item.collector === name) || null;
+}
 
-            const progress = makeElement('div', 'progress-bar');
-            const fill = makeElement('div', 'progress-fill');
-            fill.style.width = `${percentage(disk.percent)}%`;
-            progress.append(fill);
-            item.append(info, progress);
-            rows.push(item);
-        });
+function formatCapability(value) {
+    if (!value) return 'aguardando capacidade';
+    const message = value.message ? `: ${value.message}` : '';
+    return `${value.status.toLowerCase()}${message}`;
+}
+
+function updateUI(data) {
+    const snapshot = data?.telemetry;
+    if (!snapshot || !Array.isArray(snapshot.metrics)) throw new Error('Snapshot de telemetria inválido.');
+    const index = metricIndex(snapshot);
+    const age = Number(snapshot.age_seconds);
+    text('uptime', data.initialized ? `Sampler ativo | escopo: ${snapshot.environment.scope}` : 'Sampler aguardando primeira coleta');
+    text('last-update', Number.isFinite(age) ? `Snapshot ${snapshot.snapshot_id} | idade ${age.toFixed(2)} s` : 'Idade do snapshot indisponível');
+
+    updateCpu(index);
+    updateMemory(index);
+    updateGpu(index, snapshot);
+    updateStorage(index, snapshot);
+    updateNetwork(index, snapshot);
+    updateSensors(index);
+    updateBattery(index);
+    updateEnvironment(index, snapshot);
+    updateMusic(data.music);
+}
+
+function updateCpu(index) {
+    const total = getMetric(index, 'cpu.utilization.total_percent');
+    text('cpu-total', formatPercent(total));
+    const logical = getMetric(index, 'cpu.logical_core_count');
+    const physical = getMetric(index, 'cpu.physical_core_count');
+    text('cpu-model', `Núcleos lógicos: ${formatMetric(logical)} | físicos: ${formatMetric(physical)}`);
+    text('cpu-context', formatCounterRate(getMetric(index, 'cpu.context_switches.per_second'), 'trocas/s'));
+    text('cpu-interrupts', formatCounterRate(getMetric(index, 'cpu.interrupts.per_second'), 'interrupções/s'));
+    renderRows('cpu-details', [
+        ['Frequência atual', formatMetric(getMetric(index, 'cpu.frequency.current_mhz'), (value) => `${Number(value).toFixed(0)} MHz`)],
+        ['Tempo de usuário', formatMetric(getMetric(index, 'cpu.time.user_seconds'), (value) => `${Number(value).toFixed(1)} s acumulados`)],
+        ['Tempo de kernel', formatMetric(getMetric(index, 'cpu.time.system_seconds'), (value) => `${Number(value).toFixed(1)} s acumulados`)],
+        ['Tempo ocioso', formatMetric(getMetric(index, 'cpu.time.idle_seconds'), (value) => `${Number(value).toFixed(1)} s acumulados`)],
+        ['Soft interrupts', formatCounterRate(getMetric(index, 'cpu.soft_interrupts.per_second'), 'eventos/s')],
+    ]);
+
+    const cores = [];
+    for (const sample of index.values()) {
+        if (sample.name === 'cpu.utilization.logical_core_percent' && sample.device_id) cores.push(sample);
     }
-    container.replaceChildren(...rows);
-}
-
-function updateNetwork(network) {
-    const received = numberOrNull(network?.bytes_recv);
-    const sent = numberOrNull(network?.bytes_sent);
-    if (!lastNetIO || received === null || sent === null) {
-        text('net-down', 'indisponível');
-        text('net-up', 'indisponível');
-    } else {
-        const receivedDelta = received - lastNetIO.bytes_recv;
-        const sentDelta = sent - lastNetIO.bytes_sent;
-        const valid = receivedDelta >= 0 && sentDelta >= 0;
-        text('net-down', valid ? `${(receivedDelta / (1024 ** 2)).toFixed(2)} MB entre atualizações` : 'indisponível (contador reiniciado)');
-        text('net-up', valid ? `${(sentDelta / (1024 ** 2)).toFixed(2)} MB entre atualizações` : 'indisponível (contador reiniciado)');
-    }
-    lastNetIO = received === null || sent === null ? null : { bytes_recv: received, bytes_sent: sent };
-}
-
-function updateCpuChart(value) {
-    cpuHistory.push(percentage(value));
-    cpuHistory.shift();
-    drawCpuChart();
-}
-
-function updateCpuCores(cores) {
-    const container = document.getElementById('cpu-cores');
-    const bars = cores.map((value) => {
+    cores.sort((left, right) => left.device_id.localeCompare(right.device_id, undefined, { numeric: true }));
+    const coreContainer = document.getElementById('cpu-cores');
+    const bars = cores.map((sample) => {
         const bar = makeElement('div', 'core-bar');
-        const fill = makeElement('div', 'core-fill');
-        fill.style.height = `${percentage(value)}%`;
+        const value = finiteValue(sample);
+        const fill = makeElement('div', `core-fill${value === null ? ' unavailable' : ''}`);
+        if (value !== null) fill.style.height = `${Math.max(0, Math.min(100, value))}%`;
+        fill.title = `${sample.device_id}: ${formatPercent(sample)}`;
         bar.append(fill);
         return bar;
     });
-    container.replaceChildren(...bars);
+    coreContainer.replaceChildren(...bars);
+
+    const value = finiteValue(total);
+    if (value !== null) {
+        cpuHistory.push(Math.max(0, Math.min(100, value)));
+        if (cpuHistory.length > 30) cpuHistory.shift();
+        drawCpuChart();
+    }
+}
+
+function updateMemory(index) {
+    const percent = getMetric(index, 'memory.used_percent');
+    const used = getMetric(index, 'memory.used_bytes');
+    const available = getMetric(index, 'memory.available_bytes');
+    const total = getMetric(index, 'memory.total_bytes');
+    const delta = getMetric(index, 'memory.used_delta_bytes');
+    const swapUsed = getMetric(index, 'memory.swap.used');
+    const swapTotal = getMetric(index, 'memory.swap.total');
+    text('ram-percent', formatMetric(percent, (value) => `${Number(value).toFixed(0)}%`));
+    text('ram-used', formatMetric(used, formatBytes));
+    text('ram-available', formatMetric(available, formatBytes));
+    text('ram-total', formatMetric(total, formatBytes));
+    text('memory-delta', `Variação por amostra: ${formatMetric(delta, (value) => `${formatBytes(value)} `)}`);
+    text('swap-used', `${formatMetric(swapUsed, formatBytes)} / ${formatMetric(swapTotal, formatBytes)}`);
+
+    const numericPercent = finiteValue(percent);
+    const progress = document.getElementById('ram-progress');
+    if (numericPercent === null) {
+        progress.style.visibility = 'hidden';
+    } else {
+        progress.style.visibility = 'visible';
+        progress.style.strokeDasharray = `${Math.max(0, Math.min(100, numericPercent))}, 100`;
+    }
+}
+
+function updateGpu(index, snapshot) {
+    text('gpu-capability', formatCapability(capability(snapshot, 'gpu')));
+    const deviceIds = listDeviceIds(index, 'nvidia-', 'gpu.name');
+    const rows = [];
+    for (const deviceId of deviceIds) {
+        rows.push([`${deviceId} · nome`, formatMetric(getMetric(index, 'gpu.name', deviceId))]);
+        rows.push([`${deviceId} · utilização`, formatPercent(getMetric(index, 'gpu.utilization_percent', deviceId))]);
+        rows.push([`${deviceId} · VRAM usada`, formatMetric(getMetric(index, 'gpu.vram.used_bytes', deviceId), formatBytes)]);
+        rows.push([`${deviceId} · VRAM total`, formatMetric(getMetric(index, 'gpu.vram.total_bytes', deviceId), formatBytes)]);
+        rows.push([`${deviceId} · temperatura`, formatMetric(getMetric(index, 'gpu.temperature_celsius', deviceId), (value) => `${value} °C`)]);
+        rows.push([`${deviceId} · potência`, formatMetric(getMetric(index, 'gpu.power_watts', deviceId), (value) => `${Number(value).toFixed(1)} W`)]);
+    }
+    if (deviceIds.length === 0) {
+        rows.push(['Métricas NVML', formatMetric(getMetric(index, 'gpu.utilization_percent'))]);
+    }
+    const amd = capability(snapshot, 'gpu_amd');
+    const intel = capability(snapshot, 'gpu_intel');
+    if (amd) rows.push(['GPU AMD', formatCapability(amd)]);
+    if (intel) rows.push(['GPU Intel', formatCapability(intel)]);
+    renderRows('gpu-list', rows);
+}
+
+function updateStorage(index, snapshot) {
+    text('storage-capacity-capability', formatCapability(capability(snapshot, 'storage_capacity')));
+    text('storage-io-capability', formatCapability(capability(snapshot, 'storage_io')));
+    const volumeIds = listDeviceIds(index, 'volume-', 'storage.volume.used_bytes');
+    const diskRows = volumeIds.map((deviceId) => {
+        const filesystem = formatMetric(getMetric(index, 'storage.volume.filesystem', deviceId));
+        const used = formatMetric(getMetric(index, 'storage.volume.used_bytes', deviceId), formatBytes);
+        const total = formatMetric(getMetric(index, 'storage.volume.capacity_bytes', deviceId), formatBytes);
+        const percent = formatMetric(getMetric(index, 'storage.volume.used_percent', deviceId), (value) => `${Number(value).toFixed(1)}%`);
+        return [`${deviceId} · ${filesystem}`, `${used} / ${total} · ${percent}`];
+    });
+    renderRows('disk-list', diskRows.length ? diskRows : [['Volumes', 'aguardando capacidade']]);
+
+    const ioIds = listDeviceIds(index, '', 'storage.device.read_bytes_rate');
+    const ioRows = ioIds.flatMap((deviceId) => [
+        [`${deviceId} · leitura`, formatRate(getMetric(index, 'storage.device.read_bytes_rate', deviceId))],
+        [`${deviceId} · escrita`, formatRate(getMetric(index, 'storage.device.write_bytes_rate', deviceId))],
+        [`${deviceId} · operações leitura`, formatCounterRate(getMetric(index, 'storage.device.read_operations_rate', deviceId), 'op/s')],
+        [`${deviceId} · operações escrita`, formatCounterRate(getMetric(index, 'storage.device.write_operations_rate', deviceId), 'op/s')],
+    ]);
+    renderRows('disk-io-list', ioRows.length ? ioRows : [['I/O', 'aguardando contadores']]);
+}
+
+function updateNetwork(index, snapshot) {
+    text('network-capability', formatCapability(capability(snapshot, 'network')));
+    text('net-down', formatRate(getMetric(index, 'network.aggregate.bytes_received_rate')));
+    text('net-up', formatRate(getMetric(index, 'network.aggregate.bytes_sent_rate')));
+    const interfaceIds = listDeviceIds(index, '','network.interface.is_up');
+    const rows = interfaceIds.map((deviceId) => {
+        const state = formatMetric(getMetric(index, 'network.interface.is_up', deviceId));
+        const receive = formatRate(getMetric(index, 'network.interface.bytes_received_rate', deviceId));
+        const send = formatRate(getMetric(index, 'network.interface.bytes_sent_rate', deviceId));
+        return [`${deviceId} · ativa: ${state}`, `recebida ${receive} | enviada ${send}`];
+    });
+    renderRows('network-interfaces', rows.length ? rows : [['Interfaces', 'indisponíveis neste escopo']]);
+}
+
+function updateSensors(index) {
+    const ids = new Set([
+        ...listDeviceIds(index, '', 'sensor.temperature_celsius'),
+        ...listDeviceIds(index, '', 'sensor.fan_rpm'),
+    ]);
+    const rows = [];
+    for (const id of ids) {
+        rows.push([`${id} · temperatura`, formatMetric(getMetric(index, 'sensor.temperature_celsius', id), (value) => `${value} °C`)]);
+        rows.push([`${id} · ventoinha`, formatMetric(getMetric(index, 'sensor.fan_rpm', id), (value) => `${value} RPM`)]);
+    }
+    if (rows.length === 0) {
+        rows.push(['Temperaturas', formatMetric(getMetric(index, 'sensor.temperature_celsius'))]);
+        rows.push(['Ventoinhas', formatMetric(getMetric(index, 'sensor.fan_rpm'))]);
+    }
+    renderRows('sensor-list', rows);
+}
+
+function updateBattery(index) {
+    renderRows('battery-list', [
+        ['Carga', formatPercent(getMetric(index, 'battery.charge_percent'))],
+        ['Conectada à energia', formatMetric(getMetric(index, 'battery.plugged_in'))],
+        ['Tempo restante', formatMetric(getMetric(index, 'battery.time_remaining_seconds'), (value) => `${Number(value).toFixed(0)} s`)],
+    ]);
+}
+
+function updateEnvironment(index, snapshot) {
+    renderRows('environment-list', [
+        ['Sistema', formatMetric(getMetric(index, 'system.os.name'))],
+        ['Versão', formatMetric(getMetric(index, 'system.os.release'))],
+        ['Arquitetura', formatMetric(getMetric(index, 'system.architecture'))],
+        ['Escopo', snapshot.environment.scope],
+        ['Python', formatMetric(getMetric(index, 'system.python.version'))],
+    ]);
+    renderRows('process-list', [
+        ['CPU (um núcleo lógico)', formatMetric(getMetric(index, 'process.cpu_percent_one_core'), (value) => `${Number(value).toFixed(1)}%`)],
+        ['RSS', formatMetric(getMetric(index, 'process.memory.rss_bytes'), formatBytes)],
+        ['Memória virtual', formatMetric(getMetric(index, 'process.memory.vms_bytes'), formatBytes)],
+        ['Threads', formatMetric(getMetric(index, 'process.thread_count'))],
+        ['Uptime do coletor', formatMetric(getMetric(index, 'process.uptime_seconds'), (value) => `${Number(value).toFixed(0)} s`)],
+    ]);
+}
+
+function updateMusic(music) {
+    if (!music) {
+        renderRows('music-list', [['Estado musical', 'indisponível']]);
+        return;
+    }
+    const telemetryLabel = music.telemetry_available
+        ? (music.telemetry_metrics_used || []).join(', ')
+        : 'indisponível; estado musical preservado';
+    renderRows('music-list', [
+        ['Estado', music.state],
+        ['Acorde', music.current_chord],
+        ['Seção', music.section],
+        ['Tensão', `${Number(music.tension).toFixed(1)}%`],
+        ['Fontes de telemetria', telemetryLabel],
+        ['Passos processados', String(music.steps_processed)],
+    ]);
+}
+
+async function fetchStats() {
+    if (requestPending) return;
+    requestPending = true;
+    try {
+        const response = await fetch('/api/stats', { headers: { Accept: 'application/json' } });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        updateUI(await response.json());
+    } catch (error) {
+        console.error('Erro ao buscar snapshots:', error);
+        text('uptime', 'API indisponível');
+        text('last-update', `Dados indisponíveis: ${error.message}`);
+    } finally {
+        requestPending = false;
+    }
 }
 
 function initChart() {
@@ -239,14 +323,12 @@ function drawCpuChart() {
     if (!cpuCanvas || !cpuContext) return;
     const bounds = cpuCanvas.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
-
     const pixelRatio = window.devicePixelRatio || 1;
     cpuCanvas.width = Math.round(bounds.width * pixelRatio);
     cpuCanvas.height = Math.round(bounds.height * pixelRatio);
     cpuContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     cpuContext.clearRect(0, 0, bounds.width, bounds.height);
-    cpuContext.strokeStyle = 'rgba(255, 255, 255, 0.06)';
-    cpuContext.lineWidth = 1;
+    cpuContext.strokeStyle = 'rgba(255, 255, 255, 0.08)';
     [0.25, 0.5, 0.75].forEach((fraction) => {
         const y = bounds.height * fraction;
         cpuContext.beginPath();
@@ -254,27 +336,13 @@ function drawCpuChart() {
         cpuContext.lineTo(bounds.width, y);
         cpuContext.stroke();
     });
-
-    const points = cpuHistory.map((value, index) => ({
-        x: (index / (cpuHistory.length - 1)) * bounds.width,
-        y: bounds.height - (percentage(value) / 100) * bounds.height,
-    }));
-    const fill = cpuContext.createLinearGradient(0, 0, 0, bounds.height);
-    fill.addColorStop(0, 'rgba(0, 242, 255, 0.2)');
-    fill.addColorStop(1, 'rgba(0, 242, 255, 0)');
-
+    if (cpuHistory.length === 0) return;
     cpuContext.beginPath();
-    cpuContext.moveTo(points[0].x, bounds.height);
-    points.forEach((point) => cpuContext.lineTo(point.x, point.y));
-    cpuContext.lineTo(points[points.length - 1].x, bounds.height);
-    cpuContext.closePath();
-    cpuContext.fillStyle = fill;
-    cpuContext.fill();
-
-    cpuContext.beginPath();
-    points.forEach((point, index) => {
-        if (index === 0) cpuContext.moveTo(point.x, point.y);
-        else cpuContext.lineTo(point.x, point.y);
+    cpuHistory.forEach((value, index) => {
+        const x = (index / Math.max(1, cpuHistory.length - 1)) * bounds.width;
+        const y = bounds.height - (value / 100) * bounds.height;
+        if (index === 0) cpuContext.moveTo(x, y);
+        else cpuContext.lineTo(x, y);
     });
     cpuContext.strokeStyle = '#00f2ff';
     cpuContext.lineWidth = 2;
@@ -284,7 +352,7 @@ function drawCpuChart() {
 window.onload = () => {
     initChart();
     fetchStats();
-    setInterval(fetchStats, 1000);
+    window.setInterval(fetchStats, 1000);
 };
 
 window.addEventListener('resize', drawCpuChart);

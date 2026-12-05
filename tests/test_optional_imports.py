@@ -2,6 +2,7 @@ import importlib
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,8 @@ from hardware_pulse.audio.audio_engine import (
     add_native_library_search_path,
 )
 from hardware_pulse.config import AppConfig
+from hardware_pulse.telemetry.collectors.devices import GPUCollector
+from hardware_pulse.telemetry.models import MetricStatus
 from hardware_pulse.telemetry.system_monitor import SystemMonitor
 
 
@@ -39,11 +42,15 @@ def test_missing_nvml_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(importlib, "import_module", missing_module)
     monitor = SystemMonitor()
+    assert monitor.started is False
+    collector = GPUCollector()
+    collector.start()
+    batch = collector.collect(1.0, datetime.now(timezone.utc))
 
-    monitor.start()
-
-    assert monitor._nvml is None
-    assert monitor._nvml_initialized is False
+    assert batch.capabilities[0].status == MetricStatus.UNAVAILABLE
+    assert monitor.started is False
+    collector.shutdown()
+    monitor.shutdown()
 
 
 def test_missing_fluidsynth_is_reported_without_loading_native_code(
