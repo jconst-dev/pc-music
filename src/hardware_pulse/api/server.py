@@ -80,6 +80,21 @@ def create_app(
                 if get_composition_snapshot is None:
                     raise TypeError("O compositor não oferece snapshot coerente do estado.")
                 result["music"] = asdict(get_composition_snapshot())
+                try:
+                    get_mapping_snapshot = object.__getattribute__(
+                        active_composer, "get_mapping_snapshot"
+                    )
+                except AttributeError:
+                    get_mapping_snapshot = None
+                if get_mapping_snapshot is not None:
+                    mapping_snapshot = get_mapping_snapshot()
+                    result["musical_mapping"] = (
+                        None
+                        if mapping_snapshot is None
+                        else mapping_snapshot.to_dict(
+                            max(now_monotonic, mapping_snapshot.created_monotonic)
+                        )
+                    )
             return result
         except Exception as exc:
             logger.exception("Falha ao atender /api/stats.")

@@ -118,6 +118,7 @@ def test_runtime_cleans_up_components_and_threads_after_sequencer_exception() ->
     assert audio.shutdowns == 1
     assert servers[0].should_exit
     assert runtime.server_thread is not None and not runtime.server_thread.is_alive()
+    assert runtime.mapping_thread is not None and not runtime.mapping_thread.is_alive()
     assert runtime.scheduler is not None and not runtime.scheduler._worker.is_alive()
 
 

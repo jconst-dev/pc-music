@@ -109,8 +109,9 @@ function updateUI(data) {
     updateSensors(index);
     updateBattery(index);
     updateEnvironment(index, snapshot);
-    updateMusic(data.music);
+    updateMusic(data.music, data.musical_mapping);
     updateAdvancedTelemetry(snapshot);
+    updateMusicalMapping(data.musical_mapping);
 }
 
 function updateCpu(index) {
@@ -310,7 +311,7 @@ function updateAdvancedTelemetry(snapshot) {
     renderRows('advanced-telemetry', rows.length ? rows : [['Métricas avançadas', 'aguardando snapshot']]);
 }
 
-function updateMusic(music) {
+function updateMusic(music, mapping) {
     if (!music) {
         renderRows('music-list', [['Estado musical', 'indisponível']]);
         return;
@@ -323,9 +324,84 @@ function updateMusic(music) {
         ['Acorde', music.current_chord],
         ['Seção', music.section],
         ['Tensão', `${Number(music.tension).toFixed(1)}%`],
+        ['Energia musical', `${(Number(music.energy) * 100).toFixed(1)}%`],
         ['Fontes de telemetria', telemetryLabel],
+        ['Dimensões aplicadas', (music.mapping_dimensions_consumed || []).join(', ') || 'nenhuma dimensão AVAILABLE'],
+        ['Mapeamento degradado', music.mapping_degraded ? 'sim' : 'não'],
         ['Passos processados', String(music.steps_processed)],
     ]);
+}
+
+function updateMusicalMapping(mapping) {
+    if (!mapping) {
+        renderRows('mapping-summary', [['Mapeador', 'aguardando primeiro snapshot']]);
+        renderRows('mapping-derived', []);
+        renderRows('mapping-dimensions', []);
+        renderRows('mapping-rejections', []);
+        return;
+    }
+    const dimensions = Array.isArray(mapping.dimensions) ? mapping.dimensions : [];
+    renderRows('mapping-summary', [
+        ['Snapshot do mapeamento', `${mapping.snapshot_id} · telemetria ${mapping.telemetry_snapshot_id} · ${mapping.environment_scope}`],
+        ['Amostras aceitas nesta atualização', String(mapping.accepted_samples)],
+        ['Amostras aceitas na sessão', String(mapping.accepted_samples_total)],
+        ['Amostras repetidas ignoradas', String(mapping.duplicate_samples)],
+        ['Repetições ignoradas na sessão', String(mapping.duplicate_samples_total)],
+        ['Rejeições por elegibilidade/estado', String((mapping.rejections || []).length)],
+        ['Rejeições na sessão', String(mapping.rejected_samples_total)],
+        ['Degradação', mapping.degraded ? 'fontes ausentes ou incompatíveis' : 'nenhuma fonte ativa perdida'],
+    ]);
+    const featuresByKey = new Map((mapping.features || []).map((feature) => [
+        `${feature.metric_name}\u0000${feature.device_id || ''}`,
+        feature,
+    ]));
+    const derivedRows = [];
+    for (const signal of (mapping.normalized_signals || []).slice(0, 8)) {
+        const key = `${signal.metric_name}\u0000${signal.device_id || ''}`;
+        const feature = featuresByKey.get(key);
+        const signalAge = Math.max(0, Number(mapping.created_monotonic) - Number(signal.timestamp_monotonic));
+        if (feature) {
+            derivedRows.push([
+                `Característica derivada · ${signal.metric_name}`,
+                `atual ${Number(feature.current).toPrecision(4)} ${feature.unit} · tendência ${Number(feature.trend_per_second).toPrecision(3)}/s · volatilidade ${Number(feature.volatility).toPrecision(3)} · n=${feature.sample_count} · ${Number(feature.window_seconds).toFixed(1)} s`,
+            ]);
+        }
+        derivedRows.push([
+            `Sinal normalizado · ${signal.metric_name}`,
+            `${(Number(signal.value) * 100).toFixed(1)}% · ${signal.status.toLowerCase()} · ${signal.source} · idade ${signalAge.toFixed(2)} s · confiança ${Number(signal.confidence).toFixed(2)}`,
+        ]);
+    }
+    renderRows('mapping-derived', derivedRows.length ? derivedRows : [['Características e sinais', 'aguardando fonte AVAILABLE']]);
+
+    const dimensionRows = dimensions.map((dimension) => {
+        const label = `${dimension.name} · dimensão musical · ${String(dimension.status).toLowerCase()}`;
+        const value = dimension.value === null
+            ? 'sem valor'
+            : `${(Number(dimension.value) * 100).toFixed(1)}%`;
+        const sources = [...new Set((dimension.contributions || []).map((item) => item.metric_name))];
+        const sourceLabel = sources.length ? sources.join(', ') : 'sem fonte elegível';
+        const applied = dimension.consumed_by_composer
+            ? (dimension.status === 'AVAILABLE' ? 'aplicado ao compositor' : 'não aplicado nesta atualização')
+            : 'diagnóstico, ainda não consumido';
+        const freshness = dimension.age_seconds === null
+            ? 'sem medição'
+            : `medida há ${Number(dimension.age_seconds).toFixed(2)} s`;
+        const window = dimension.window_seconds
+            ? ` · janela efetiva ${Number(dimension.window_seconds).toFixed(1)} s`
+            : '';
+        return [label, `${value} · confiança ${Number(dimension.confidence).toFixed(2)} · ${applied} · ${freshness}${window} · ${sourceLabel}`];
+    });
+    renderRows('mapping-dimensions', dimensionRows.length ? dimensionRows : [['Dimensões', 'aguardando']]);
+
+    const reasons = new Map();
+    for (const rejection of mapping.rejections || []) {
+        reasons.set(rejection.reason, (reasons.get(rejection.reason) || 0) + 1);
+    }
+    const rejectionRows = [...reasons.entries()].map(([reason, count]) => [
+        `Elegibilidade · ${reason}`,
+        `${count} amostra(s) descartada(s); nenhum zero substituto foi criado`,
+    ]);
+    renderRows('mapping-rejections', rejectionRows.slice(0, 12));
 }
 
 async function fetchStats() {

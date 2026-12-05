@@ -309,3 +309,89 @@ Os testes adicionados cobrem parser PSI/meminfo, CPU `full` unsupported, memóri
 `./.venv/bin/pytest -q`: **145 passed, 1 skipped**, em 1,49 s. O teste `tests/test_api.py:174` foi ignorado porque o sandbox retornou `Operation not permitted` ao abrir socket local. A execução reportou um `DeprecationWarning` de `opentelemetry._logs` vindo do pacote FastAPI instalado. `./.venv/bin/ruff check .` e `git diff --check` passaram. `uv sync --locked`/`uv lock --check` não foram executados: `uv` não está no `PATH`, e o binário temporário encontrado em `/tmp` não foi executado sem procedência verificada. Não houve alteração de dependências; `uv.lock` permanece intocado.
 
 O trabalho da Fase 4 foi registrado no branch `feat/platform-counters`. Esta documentação registra a validação executada nesta fase; o estado de integração remota é acompanhado pelo Pull Request.
+
+---
+
+## Fase 5 — motor de mapeamento musical
+
+**Data:** 2026-12-05
+
+**Ambiente:** Ubuntu 24.04.3 em WSL2, x86-64, CPython 3.12.3; escopo das medições `wsl_guest`. As sessões headless não inicializaram FluidSynth, Pedalboard, SoundFont ou dispositivo de áudio. Nenhuma telemetria foi gerada artificialmente.
+
+### Arquitetura e validação de fontes
+
+`TelemetrySampler → MusicalTelemetryMapper → MappingSnapshot → ComposerEngine/API/dashboard`. O mapeador tem worker independente, históricos limitados por série/idade, deduplicação por fonte/dispositivo/timestamps e snapshots imutáveis. O compositor consome somente Energy e Tension `AVAILABLE`; as dez outras dimensões são diagnósticas. A API serializa o último snapshot, sem coletar nem executar cálculo estatístico por requisição. O sequenciador e o scheduler permanecem em workers separados.
+
+A matriz de elegibilidade, unidades, fontes, escopos, frequências, restrições e risco de realimentação está em [musical-mapping.md](musical-mapping.md). As features, fórmulas temporais, escalas, suavização, confidência/qualidade e limites estão em [signal-processing.md](signal-processing.md). A matriz inclui candidatos de CPU, memória, GPU, rede, armazenamento, pressão, sensores, bateria, inventário e energia física, separando elegíveis de diagnósticos e fontes sem suporte.
+
+CPU, pressão e paginação do guest, RAM, taxas e filas de armazenamento foram candidatas reais nesta validação. `process.*`, `perf.thread.*`, inventário estático e componentes individuais de rede não alimentam dimensões. O CPU global inclui a atividade do próprio Hardware Pulse e não é ajustado subtraindo percentuais de escopos/unidades diferentes. Rede `lo` foi rejeitada sem seleção explícita. GPU, sensores e bateria não forneceram leitura positiva neste guest; perf ficou desligado nos benchmarks e é opt-in. `Energy` é uma intenção musical normalizada, não energia elétrica.
+
+### Diagnóstico headless real de 10 s
+
+Executado como `./.venv/bin/python -m hardware_pulse.diagnostics --duration 10 --compact`. Duração observada: **10,031 s**; áudio não inicializado; 571 métricas no snapshot; fontes do sistema operacional real. Capabilities: CPU, memória, rede, I/O de armazenamento, PSI e diskstats `AVAILABLE`; GPU e sensores `UNAVAILABLE`; perf `UNAVAILABLE` porque foi intencionalmente desabilitado. A amostra final contou 28 aceites e 36 duplicatas; totais da sessão do diagnóstico: 1.470 aceites, 936 duplicatas e 2.588 rejeições. A dimensão não degradou.
+
+Entre os sinais medidos nessa janela: CPU total **0,0%**, PSI CPU/memória `some avg10` **0,0%**, memória usada **7,7%**, taxas derivadas de swap **0 bytes/s** e taxas/profundidade média de armazenamento **0**. Esses zeros foram valores `AVAILABLE` lidos naquele instante, não substitutos de fontes ausentes. O sinal agregado de rede foi rejeitado por apontar para loopback não selecionado. Energy `0,0` e Tension `0,0272` ficaram `AVAILABLE` e foram as duas dimensões aplicadas. Melodic activity, Brightness e Novelty permaneceram `WARMING_UP`, porque não havia observações elegíveis suficientes. Texture density foi `0,077`; estabilidade `1,0`. Nenhum resultado descreve o host Windows físico.
+
+Após separar unidades de entrada e normalizadas no contrato, um probe real de repetição durou **5,021 s**. Confirmou `memory.used_percent` com `input_unit=percent`, `memory.swap.sin/sout` derivados como `input_unit=bytes/s` e todos com `unit=normalized_0_to_1`; rates de storage também reportaram `input_unit=bytes/s`. Os snapshots publicados contiveram 571 métricas; totais do mapeador: 738 aceites, 452 duplicatas e 1.372 rejeições. Energy `0,0177` e Tension `0,0435` estavam `AVAILABLE`; Melodic activity, Brightness e Novelty ficaram `WARMING_UP`. O zero de taxa observado nesta repetição foi preservado como valor normalizado zero, com unidade e estado explícitos.
+
+### Resposta a uma variação realmente observada
+
+Uma observação separada, sem áudio, manteve o sampler e o mapeador reais durante 8 s antes da suíte, enquanto `pytest -q` executava e por 8 s após ela. A execução da suíte nessa observação terminou com 181 testes aprovados, 1 skip e 1 warning. As leituras de CPU global e as dimensões responderam assim:
+
+| Fase | CPU global média / min–máx | Energy min–média–máx | Tension min–média–máx | Rhythmic density min–média–máx |
+|---|---:|---:|---:|---:|
+| Antes da suíte, 8 s | 2,67% / 0–16,6% (30 amostras disponíveis) | 0,000–0,0070–0,0264 | 0,0272 constante | 0,000 constante |
+| Suíte em execução | 5,46% / 1–9% (11 amostras) | 0,0264–0,0547–0,0690 | 0,0272–0,0511–0,0600 | 0,000–0,0185–0,0254 |
+| Repouso posterior, 8 s | 2,34% / 0,5–18,3% (30 amostras disponíveis) | 0,0174–0,0253–0,0690 | 0,0430–0,0447–0,0600 | 0,0125–0,0138–0,0254 |
+
+Energy, Tension e Rhythmic density cresceram durante a execução local e começaram a cair no intervalo posterior; o repouso de 8 s não foi longo o bastante para afirmar retorno ao baseline. CPU global inclui o próprio coletor, mapeador e processo de teste. Isso demonstra resposta a atividade local real nesta janela, não separa contribuição de cada processo e não substitui carga externa ou validação no host nativo.
+
+### Benchmark headless comparativo de 30 min
+
+Duas sessões consecutivas de **900,103 s** cada, com os mesmos provedores reais, compositor/sequenciador, scheduler e sink sem áudio: primeiro sem o novo mapeador (comportamento legado), depois com o worker de mapeamento. Perf permaneceu desligado. A ordem não foi alternada e o ambiente externo não foi controlado; portanto, diferenças são observacionais e não um experimento causal. CPU global inclui o próprio aplicativo. CPU de processo é percentual de um núcleo lógico.
+
+| Medida | Sem mapeamento | Mapeamento ativo |
+|---|---:|---:|
+| CPU global média / p95 / máximo | 1,311% / 7,1% / 38,5% | 2,164% / 8,8% / 32,2% |
+| CPU do processo, média / p95 / máximo | 4,056% / 5,0% / 176,7% | 14,957% / 19,0% / 26,0% |
+| RSS inicial / máximo / final | 20.054.016 / 38.141.952 / 38.141.952 bytes | 36.368.384 / 43.970.560 / 43.970.560 bytes |
+| Threads inicial / máximo / pré-shutdown | 14 / 14 / 14 | 15 / 15 / 15 |
+| Workers restantes após shutdown | 0 | 0 |
+| Histórico máximo / chaves de métricas | 600 / 571 | 600 / 571 |
+| Chamadas/frequência do mapeador | 0 / 0 Hz | 3.216 / 3,573 Hz efetivos |
+| Tempo do mapeador médio / p95 / máximo | — | 29,018 / 38,910 / 117,870 ms |
+| Pontos de histórico do mapeador no máximo | 0 | 42.774 no total entre séries, abaixo dos limites por série |
+| Amostras aceitas / duplicadas / rejeitadas | 0 / 0 / 0 | 126.534 / 79.200 / 205.916 |
+| Idade do último mapping ao fim | — | 166,7 ms |
+| Idade do snapshot média / p95 / máxima | 114,901 / 228,382 / 246,043 ms | 110,112 / 230,007 / 251,513 ms |
+| Falhas / deadlines perdidos dos coletores | 0 / 0 | 0 / 0 |
+| Passos agendados / pulados | 4.801 / 0 | 4.801 / 0 |
+| Note-ons / note-offs | 8.417 / 8.417 | 8.364 / 8.364 |
+| Note-ons tardios descartados | 0 | 2 |
+| Atraso de despacho do scheduler, p95 / máximo | 1,163 / 28,110 ms | 5,347 / 73,019 ms |
+
+O worker de mapeamento adicionou uma thread e completou a sessão sem erro; o custo de CPU e o atraso do scheduler aumentaram, mesmo após otimizar a extração temporal. A sessão não pulou passos, mas os dois note-ons tardios e a diferença de p95 são limitações observadas e devem ser considerados antes de combinar o mapeador com áudio real. Os RSS iniciais diferem devido ao estado de inicialização/import das duas execuções separadas; não são uma comparação direta de memória incremental. O RSS integrado cresceu cerca de 7,66 MB entre sua amostra inicial e máxima. A amostragem do processo ocorreu aproximadamente uma vez por segundo; máximo e p95 descrevem a janela, não um limite garantido.
+
+As duas sessões observaram CPU, memória, rede, storage I/O, PSI e diskstats `AVAILABLE`, e GPU/sensores/perf `UNAVAILABLE`. Não houve falhas nem deadlines perdidos em qualquer coletor. Não houve tráfego artificial, stress test, áudio ou acesso a hardware físico não exposto pelo guest.
+
+### Testes, qualidade e dependências
+
+Após os últimos ajustes, a suíte completa isolada `./.venv/bin/pytest -q` passou com **184 passed, 1 skipped, 1 warning**. A observação dinâmica separada acima executou a versão anterior da suíte enquanto coletava telemetria real (181 passed, 1 skipped). O único skip é `tests/test_api.py:194`: o sandbox não permite socket local (`Operation not permitted`); há validação in-process do endpoint. O warning é a depreciação transitiva `opentelemetry._logs` importada por FastAPI. `./.venv/bin/ruff check .` passou; `ruff format --check` passou nos dez arquivos Python da Fase 5 verificados. `uv` não está no `PATH`, portanto `uv sync --locked` e `uv lock --check` não foram executados. Nenhuma dependência ou lockfile foi alterado. `git diff --check` passou sem erros de whitespace.
+
+### Critérios de aceite da Fase 5
+
+| Critério | Estado | Evidência e limitação |
+|---|---|---|
+| Mapeador independente, imutável, com proveniência e snapshots finitos | **Atendido** | Módulo próprio, snapshots tipados, JSON finito, worker isolado e diagnóstico/API lendo o último resultado. |
+| Elegibilidade por unidade, fonte, escopo, timestamp e estado | **Atendido no WSL2** | Regras declarativas e rejeições explícitas; WSL guest permanece distinto de host/processo/thread/device. |
+| Exclusão de self-feedback, PMU da thread, inventário e loopback implícito | **Atendido** | Regras excluem `process.*`, `perf.thread.*`, inventário e partes por interface; `lo` exige configuração explícita. CPU global ainda inclui o programa, sem subtração enganosa. |
+| Features temporais, normalização, limites, falta/retorno de fonte e suavização | **Atendido por código e testes** | Janelas monotônicas, taxa sem rediferença, baseline/reset de counters, percentis/MAD, limites, outlier cap, stale fade, renormalização, EMA, histerese, dwell e slew. |
+| 12 dimensões, com aplicação progressiva | **Atendido nesta fase** | Todas publicadas; somente Energy/Tension são consumidas pelo compositor. As outras dez permanecem diagnósticas. |
+| Configuração de pesos, direção, escalas, seleção de interface/disco e sensibilidade | **Atendido parcialmente** | Variáveis validadas e pares dimensão/métrica declarados configuráveis. Ainda não há perfis nomeados, lista completa de elegibilidade por usuário ou estratégia de normalização plugável. |
+| Integração com API e dashboard sem coleta por request | **Atendido parcialmente** | Endpoint in-process publica snapshot e preserva envelope; dashboard diferencia medido/derivado/musical/aplicado por DOM seguro. Teste de socket foi bloqueado e navegador não foi aberto para inspeção visual. |
+| Diagnóstico headless com dados reais e sem áudio | **Atendido neste WSL2** | Probe de 10 s com TelemetrySampler e MusicalTelemetryMapper; métricas ausentes permaneceram indisponíveis/warming, sem simulação. |
+| Testes de ausência, extremos, temporalidade, concorrência, lifecycle e integração | **Atendido com ressalva** | 184 aprovados; um teste de socket ignorado pelo sandbox. Sem GPU/sensor/rede física positiva, esses cenários positivos não foram exercitados em hardware. |
+| Comparação real idle/atividade e benchmarks | **Parcialmente atendido** | 30 min comparativos headless e observação real durante a suíte local; não houve carga externa controlada, reprodução de áudio ou validação no Windows host. Overhead e dois note-ons tardios continuam mensuráveis. |
+| Windows/PDH/ETW, GPU/fabricante, sensores, energia e rede do host | **Pendente por plataforma** | Não expostos/validados neste WSL2; sem valor substituto. |
+
+**Conclusão de escopo:** a Fase 5 implementa o motor configurável e sua integração mínima com Energy/Tension, com resultados reais disponíveis no guest. O custo medido no scheduler permanece registrado como risco; nenhuma decisão musical perceptiva foi validada. A Fase 6 não foi iniciada. A implementação funcional da Fase 5 será registrada em commit separado no branch `feat/telemetry-mapping`; a otimização da Fase 5.1 será desenvolvida em branch próprio e permanecerá sem commit até aprovação. Os arquivos históricos não rastreados `HARDWARE_PULSE_DEVELOPMENT_PLAN.md` e `docs/baseline-validation.md` foram preservados e não serão incluídos automaticamente.

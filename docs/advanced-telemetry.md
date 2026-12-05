@@ -1,6 +1,6 @@
 # Telemetria avançada — Fase 4
 
-Os provedores ampliam `TelemetrySampler` e mantêm a coleta fora do caminho musical e das requisições HTTP. Cada fonte tem worker/intervalo próprios; fontes de maior custo ou dependentes de PMU são opcionais. O compositor da Fase 3 continua usando exclusivamente CPU, RAM usada e GPUs disponíveis conforme o contrato existente.
+Os provedores da Fase 4 ampliam `TelemetrySampler` e mantêm coleta fora do caminho musical e das requisições HTTP. Cada fonte tem worker/intervalo próprios; fontes de maior custo ou dependentes de PMU são opcionais. Na Fase 4 o compositor da Fase 3 ainda usava exclusivamente CPU, RAM usada e GPUs conforme o contrato existente. A Fase 5 documenta o mapeamento para dimensões musicais em [musical-mapping.md](musical-mapping.md), sem tornar `perf.thread.*` uma métrica global.
 
 ## Provedores e configurações
 
@@ -109,4 +109,4 @@ uv run hardware-pulse-diagnostics --duration 5 --advanced
 
 O comando inicializa `TelemetrySampler`, espera o intervalo, serializa capabilities/métricas em JSON e encerra o sampler. Não importa `AudioEngine`, FluidSynth, Pedalboard ou SoundFont. `--advanced` tenta `perf_event_open` no Linux; em Windows, PDH ainda não está implementado. A classe de dados usada na sessão também pode ser consultada via `python -m hardware_pulse.diagnostics`.
 
-O dashboard ganhou seção compacta de PSI, commit, fila/latência e PMU; cada linha mostra valor/estado, origem, unidade e escopo. A API mantém `/api/stats` e acrescenta os metadados ao item de cada métrica. O compositor, teoria, scheduler, áudio, PCM e DSP não mudaram nesta fase.
+O dashboard da Fase 4 ganhou seção compacta de PSI, commit, fila/latência e PMU; cada linha mostra valor/estado, origem, unidade e escopo. A API mantém `/api/stats` e acrescenta metadados ao item de cada métrica. Na Fase 4 o compositor, teoria, scheduler, áudio, PCM e DSP não mudaram. A seção nova de dimensões musicais é da Fase 5 e tem critérios em [musical-mapping.md](musical-mapping.md).

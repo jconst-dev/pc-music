@@ -9,11 +9,12 @@ from collections.abc import Callable
 from typing import Any
 
 from hardware_pulse.audio.audio_engine import AudioEngine
-from hardware_pulse.config import AppConfig, ConfigurationError
+from hardware_pulse.config import AppConfig, ConfigurationError, MusicalMappingConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
 from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
+from hardware_pulse.telemetry.musical_mapping import MusicalTelemetryMapper
 from hardware_pulse.telemetry.sampler import TelemetrySampler
 
 logger = logging.getLogger(__name__)
@@ -28,17 +29,56 @@ def music_loop(
 ) -> None:
     """Compatibility loop backed by the deadline scheduler; caller owns shutdown."""
     stop = stop_event or threading.Event()
+    mapping_engine: MusicalTelemetryMapper | None = None
+    mapping_thread: threading.Thread | None = None
     if monitor is not None:
         monitor.start()
-        composer.update_composition_state(monitor.get_snapshot())
+        if callable(getattr(composer, "apply_mapping_snapshot", None)):
+            mapping_engine = MusicalTelemetryMapper(MusicalMappingConfig())
+            initial_snapshot = monitor.get_snapshot()
+            mapping_engine.process(
+                initial_snapshot,
+                now_monotonic=max(time.monotonic(), initial_snapshot.created_monotonic),
+            )
+            composer.apply_mapping_snapshot(mapping_engine.get_snapshot())
+        else:
+            composer.update_composition_state(monitor.get_snapshot())
         engine.update_effects(composer.tension, composer.state)
+
+        if mapping_engine is not None:
+
+            def update_mapping() -> None:
+                interval = mapping_engine.config.update_interval_seconds
+                while not stop.wait(interval):
+                    try:
+                        telemetry_snapshot = monitor.get_snapshot()
+                        mapping_engine.process(
+                            telemetry_snapshot,
+                            now_monotonic=max(
+                                time.monotonic(), telemetry_snapshot.created_monotonic
+                            ),
+                        )
+                    except Exception:
+                        logger.exception("Falha isolada no mapeamento da music_loop.")
+
+            mapping_thread = threading.Thread(
+                target=update_mapping,
+                name="hardware-pulse-musical-mapping",
+                daemon=False,
+            )
+            mapping_thread.start()
 
     scheduler = MusicalScheduler(engine, composer.bpm)
     scheduler.start()
 
     def update_for_next_step() -> None:
         if monitor is not None:
-            composer.update_composition_state(monitor.get_snapshot())
+            if mapping_engine is None:
+                composer.update_composition_state(monitor.get_snapshot())
+            else:
+                mapping_snapshot = mapping_engine.get_snapshot()
+                if mapping_snapshot is not None:
+                    composer.apply_mapping_snapshot(mapping_snapshot)
             engine.update_effects(composer.tension, composer.state)
 
     sequencer = CompositionSequencer(
@@ -49,6 +89,9 @@ def music_loop(
     try:
         sequencer.run(stop)
     finally:
+        stop.set()
+        if mapping_thread is not None and mapping_thread is not threading.current_thread():
+            mapping_thread.join(timeout=5.0)
         scheduler.stop()
 
 
@@ -66,6 +109,7 @@ class ApplicationRuntime:
         scheduler_factory: Callable[..., MusicalScheduler] = MusicalScheduler,
         sequencer_factory: Callable[..., CompositionSequencer] = CompositionSequencer,
         api_startup_timeout_seconds: float = 5.0,
+        mapping_engine: MusicalTelemetryMapper | None = None,
     ) -> None:
         if api_startup_timeout_seconds <= 0:
             raise ValueError("api_startup_timeout_seconds deve ser positivo.")
@@ -77,11 +121,19 @@ class ApplicationRuntime:
         self.scheduler_factory = scheduler_factory
         self.sequencer_factory = sequencer_factory
         self.api_startup_timeout_seconds = api_startup_timeout_seconds
+        self.mapping_engine = mapping_engine
+        if (
+            self.mapping_engine is None
+            and config.musical_mapping.enabled
+            and callable(getattr(composer, "apply_mapping_snapshot", None))
+        ):
+            self.mapping_engine = MusicalTelemetryMapper(config.musical_mapping)
         self.stop_event = threading.Event()
         self.scheduler: MusicalScheduler | None = None
         self.sequencer: CompositionSequencer | None = None
         self.server: Any | None = None
         self.server_thread: threading.Thread | None = None
+        self.mapping_thread: threading.Thread | None = None
         self.server_error: Exception | None = None
         self._server_exited = threading.Event()
         self._started = False
@@ -96,8 +148,9 @@ class ApplicationRuntime:
 
         try:
             self.monitor.start()
-            self.composer.update_composition_state(self.monitor.get_snapshot())
-            self.audio.update_effects(self.composer.tension, self.composer.state)
+            self._refresh_mapping_once()
+            self._start_mapping_worker()
+            self._apply_composition_controls()
 
             self._start_api_server()
             self.scheduler = self.scheduler_factory(self.audio, self.composer.bpm)
@@ -136,6 +189,14 @@ class ApplicationRuntime:
             except Exception:
                 logger.exception("Falha ao encerrar o scheduler; continuando a limpeza.")
 
+        if (
+            self.mapping_thread is not None
+            and self.mapping_thread is not threading.current_thread()
+        ):
+            self.mapping_thread.join(timeout=5.0)
+            if self.mapping_thread.is_alive():
+                logger.error("A thread de mapeamento não encerrou dentro do prazo de shutdown.")
+
         if server_thread is not None and server_thread is not threading.current_thread():
             server_thread.join(timeout=5.0)
             if server_thread.is_alive():
@@ -159,8 +220,45 @@ class ApplicationRuntime:
             logger.exception("Falha ao encerrar o sampler de telemetria.")
 
     def _update_for_next_step(self) -> None:
-        self.composer.update_composition_state(self.monitor.get_snapshot())
+        self._apply_composition_controls()
+
+    def _apply_composition_controls(self) -> None:
+        if self.mapping_engine is None:
+            self.composer.update_composition_state(self.monitor.get_snapshot())
+        else:
+            mapping_snapshot = self.mapping_engine.get_snapshot()
+            if mapping_snapshot is not None:
+                self.composer.apply_mapping_snapshot(mapping_snapshot)
         self.audio.update_effects(self.composer.tension, self.composer.state)
+
+    def _refresh_mapping_once(self) -> None:
+        if self.mapping_engine is None:
+            self.composer.update_composition_state(self.monitor.get_snapshot())
+            return
+        telemetry_snapshot = self.monitor.get_snapshot()
+        now = max(time.monotonic(), telemetry_snapshot.created_monotonic)
+        mapping_snapshot = self.mapping_engine.process(telemetry_snapshot, now_monotonic=now)
+        self.composer.apply_mapping_snapshot(mapping_snapshot)
+
+    def _start_mapping_worker(self) -> None:
+        if self.mapping_engine is None:
+            return
+        self.mapping_thread = threading.Thread(
+            target=self._run_mapping_worker,
+            name="hardware-pulse-musical-mapping",
+            daemon=False,
+        )
+        self.mapping_thread.start()
+
+    def _run_mapping_worker(self) -> None:
+        interval = self.config.musical_mapping.update_interval_seconds
+        while not self.stop_event.wait(interval):
+            try:
+                telemetry_snapshot = self.monitor.get_snapshot()
+                now = max(time.monotonic(), telemetry_snapshot.created_monotonic)
+                self.mapping_engine.process(telemetry_snapshot, now_monotonic=now)
+            except Exception:
+                logger.exception("Falha isolada ao processar snapshot de mapeamento musical.")
 
     def _start_api_server(self) -> None:
         if self.server_factory is None:

@@ -5,6 +5,7 @@ import pytest
 from hardware_pulse.config import (
     AppConfig,
     ConfigurationError,
+    MusicalMappingConfig,
     TelemetryIntervals,
     TelemetryPlatformOptions,
 )
@@ -90,6 +91,69 @@ def test_invalid_advanced_telemetry_options_are_rejected() -> None:
         AppConfig.from_env({"PC_MUSIC_TELEMETRY_LINUX_PERF_ENABLED": "sometimes"})
     with pytest.raises(ConfigurationError):
         TelemetryPlatformOptions(linux_pressure_seconds=0.01)
+
+
+def test_musical_mapping_configuration_and_network_selection_are_environment_backed() -> None:
+    config = AppConfig.from_env(
+        {
+            "PC_MUSIC_MAPPING_ENABLED": "yes",
+            "PC_MUSIC_MAPPING_UPDATE_INTERVAL": "0.5",
+            "PC_MUSIC_MAPPING_SHORT_HORIZON": "8",
+            "PC_MUSIC_MAPPING_HISTORY_SECONDS": "240",
+            "PC_MUSIC_MAPPING_HISTORY_CAPACITY": "128",
+            "PC_MUSIC_MAPPING_MAXIMUM_METRIC_SERIES": "16",
+            "PC_MUSIC_MAPPING_CPU_WEIGHT": "0.8",
+            "PC_MUSIC_MAPPING_CPU_TREND_SCALE": "50",
+            "PC_MUSIC_MAPPING_NETWORK_INTERFACE": " lo ",
+            "PC_MUSIC_MAPPING_STORAGE_DEVICE": " sdd ",
+            "PC_MUSIC_MAPPING_DIMENSION_WEIGHTS": ('{"energy:cpu.utilization.total_percent": 0.7}'),
+            "PC_MUSIC_MAPPING_DIMENSION_DIRECTIONS": (
+                '{"energy:cpu.utilization.total_percent": -1}'
+            ),
+        }
+    )
+    assert config.musical_mapping.enabled is True
+    assert config.musical_mapping.update_interval_seconds == 0.5
+    assert config.musical_mapping.short_horizon_seconds == 8.0
+    assert config.musical_mapping.history_seconds == 240.0
+    assert config.musical_mapping.history_capacity_per_metric == 128
+    assert config.musical_mapping.maximum_metric_series == 16
+    assert config.musical_mapping.cpu_weight == 0.8
+    assert config.musical_mapping.cpu_trend_scale_percent_per_second == 50.0
+    assert config.musical_mapping.network_interface == "lo"
+    assert config.musical_mapping.storage_device == "sdd"
+    assert config.musical_mapping.dimension_weights == (
+        ("energy:cpu.utilization.total_percent", 0.7),
+    )
+    assert config.musical_mapping.dimension_directions == (
+        ("energy:cpu.utilization.total_percent", -1),
+    )
+    assert config.telemetry_platform.network_aggregate_interface == "lo"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"PC_MUSIC_MAPPING_ENABLED": "perhaps"},
+        {"PC_MUSIC_MAPPING_DEADZONE": "nan"},
+        {"PC_MUSIC_MAPPING_HISTORY_CAPACITY": "1"},
+        {"PC_MUSIC_MAPPING_SHORT_HORIZON": "15"},
+        {"PC_MUSIC_MAPPING_MAXIMUM_METRIC_SERIES": "0"},
+        {"PC_MUSIC_MAPPING_CPU_TREND_SCALE": "0.5"},
+        {"PC_MUSIC_MAPPING_DIMENSION_WEIGHTS": "[]"},
+        {"PC_MUSIC_MAPPING_DIMENSION_DIRECTIONS": '{"energy:cpu.utilization.total_percent": 0}'},
+    ],
+)
+def test_invalid_musical_mapping_settings_are_rejected(values) -> None:
+    with pytest.raises(ConfigurationError):
+        AppConfig.from_env(values)
+
+
+def test_musical_mapping_config_rejects_invalid_horizon_order_and_nonfinite_weights() -> None:
+    with pytest.raises(ConfigurationError, match="horizontes"):
+        MusicalMappingConfig(history_seconds=100.0)
+    with pytest.raises(ConfigurationError):
+        MusicalMappingConfig(cpu_weight=float("inf"))
 
 
 def test_relative_resource_path_is_independent_of_current_directory(
