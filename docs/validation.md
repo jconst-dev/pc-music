@@ -484,3 +484,76 @@ A diferença de duração e a ausência de carga externa controlada impedem atri
 ### Git
 
 A implementação funcional da Fase 5 foi registrada separadamente no commit `b9abcee` (`feat: implement telemetry-driven musical mapping engine`). A branch local atual é `perf/musical-mapping-engine`, apontada para esse commit antes das alterações Fase 5.1. Os arquivos históricos `HARDWARE_PULSE_DEVELOPMENT_PLAN.md` e `docs/baseline-validation.md` continuam fora do commit. A otimização permanece sem commit; nenhum MR, push, merge ou trabalho da Fase 6 foi iniciado.
+
+## Validação da Fase 6 — Motor de teoria musical
+
+**Data:** 2026-12-05
+
+**Ambiente:** Ubuntu 24.04.3 em WSL2, x86-64, CPython 3.12.3.
+
+Esta seção registra a implementação local da Fase 6. O estado de Git descrito na seção histórica da Fase 5.1 acima é o estado daquela entrega; o trabalho atual está na branch `feat/music-theory`, sobre o commit da Fase 5.1 `65675bd`. A Fase 6 permanece sem commit.
+
+### Verificações executadas
+
+| Verificação | Resultado observado |
+|---|---|
+| `.venv/bin/pytest -q` | **385 passed, 1 skipped, 1 warning** em 1,76 s. O skip é `tests/test_api.py:194`: o sandbox bloqueia socket local (`Operation not permitted`). O warning é depreciação transitiva `opentelemetry._logs` importada pelo FastAPI. |
+| `.venv/bin/ruff check .` | **Passou**, sem violações. |
+| Ruff format nos novos módulos de teoria, testes da Fase 6 e benchmark | **20 arquivos já formatados**. |
+| `.venv/bin/ruff format --check .` | **Pendente no repositório completo:** seis arquivos legados, fora desta alteração, não seguem o formatter: `src/hardware_pulse/telemetry/collectors/{linux_advanced,network,storage,system}.py`, `tests/test_advanced_telemetry.py` e `tests/test_telemetry_collectors.py`. Os arquivos Python da Fase 6 passaram a verificação direcionada. |
+| `git diff --check` e busca de whitespace nos arquivos novos | **Passaram**, sem erros encontrados. |
+| Import headless de `hardware_pulse.music.theory` | **Passou**; a verificação de `sys.modules` não encontrou `hardware_pulse.audio`, `hardware_pulse.telemetry`, `pynvml`, `pedalboard` ou `fluidsynth` carregados. |
+| `uv sync --locked` / `uv lock --check` | **Não executados:** `uv` não está no `PATH`. Nenhum instalador ou binário temporário foi executado. `pyproject.toml` e `uv.lock` não têm alterações. |
+
+### Benchmark isolado
+
+Executado com `.venv/bin/python benchmarks/music_theory.py --iterations 100`. Cada linha corresponde a 100 execuções do caso descrito; os casos “all pitch classes” constroem os doze exemplos por chamada. Tempos incluem instrumentação `tracemalloc` e não representam scheduler, áudio, telemetria ou comparação com uma meta em produção.
+
+| Caso | Média observada por chamada | Pico `tracemalloc` no lote |
+|---|---:|---:|
+| Escalas maiores nas 12 classes | 932,17 µs | 24.864 B |
+| Acordes maj9 em 12 fundamentais | 1.828,47 µs | 30.120 B |
+| Harmonização maior nas 12 classes | 5.176,58 µs | 219.672 B |
+| Busca limitada de voicings (8 resultados, até 2.000 nós) | 10.651,65 µs | 1.737.211 B |
+| Escore de voice leading | 50,46 µs | 1.312 B |
+| Avaliação de transição | 145,97 µs | 29.580 B |
+| Candidato de cadência | 12,44 µs | 504 B |
+| Comparação tonal e pivôs | 1.091,77 µs | 45.002 B |
+
+O maior custo deste conjunto foi a enumeração limitada de voicings; ela é uma consulta explícita e não está ligada ao scheduler. Cada execução iniciou a mesma busca com o acorde e faixas configuradas no script, limite de oito resultados e 2.000 nós. O limite de pesquisa impede busca ilimitada; os valores de memória são picos alocados pelo Python durante o lote instrumentado, não RSS do processo.
+
+Uma medição separada de sete subprocessos novos importando `hardware_pulse.music.theory` teve mediana de **63,158 ms** de tempo de parede. Esse número inclui inicialização do interpretador e subprocesso; não isola o custo do import e não deve ser lido como duração pura do pacote.
+
+### Critérios de aceite da Fase 6
+
+| Critério | Estado | Evidência e limite |
+|---|---|---|
+| Representação de notas e grafia musical | Atendido | Notas naturais/acidentadas, duplos acidentes, grafia enarmônica e conversão MIDI. |
+| Intervalos e transposição | Atendido | Intervalos escritos, simples/compostos, ascendentes/descendentes, qualidades convencionais, inversão e transposição. Qualidades duplas de intervalo não são suportadas e produzem erro explícito. |
+| Escalas e modos | Atendido | Fórmulas algorítmicas e construção nas doze classes, incluindo os modos diatônicos solicitados. |
+| Tonalidades e relações tonais | Atendido | Contexto tonal, graus, armaduras convencionais, relativas/paralelas maior/menor natural e círculo de quintas. |
+| Construção algorítmica de acordes | Atendido | Estruturas abstratas independentes de registro e de voicing MIDI. |
+| Extensões e alterações | Atendido | Extensões 6/9/11/13, add9, suspensões, alterações, omissões e validação. A fórmula `7alt` permanece explicitamente não universal. |
+| Campos harmônicos | Atendido | Harmonização por terças apenas para coleções heptatônicas e análise de maior/menor natural, harmônica e melódica. |
+| Harmonia funcional | Atendido | Graus, possibilidades, dominantes secundárias, empréstimos modais, substituição por trítono e tendências de resolução com ressalvas contextuais. |
+| Cadências | Atendido | Candidatos autêntico, plagal, semicadência, deceptivo e ii–V–I; resolução local é separada de fechamento formal. |
+| Condução de vozes | Atendido | Escore configurável e busca limitada de voicings; não proíbe paralelas como regra universal. |
+| Modulação | Atendido | Comparação, notas/acordes comuns, pivôs, tonicização e registro de proposta de modulação; sem decisão autônoma. |
+| Fundamentos de contraponto | Atendido | Tipos de movimento e verificações configuráveis; não implementa integralmente espécies tradicionais. |
+| Teoria rítmica | Atendido | Frações exatas, métrica simples/composta/assimétrica, acentos, síncope, swing e quiálteras; sem alterar o relógio existente. |
+| Análise e avaliação musical | Atendido | Contagens estruturais e heurísticas explicáveis, com pesos configuráveis e ressalva de não universalidade perceptiva. |
+| Compatibilidade com compositor existente | Atendido | Teste compara os 14 rótulos/voicings e sequência inicial do compositor; implementação legada não foi substituída. |
+| Testes automatizados | Atendido com limitação ambiental | Suíte completa: 385 aprovados; o teste de socket local foi ignorado por bloqueio do sandbox. |
+| Benchmarks | Atendido | Benchmark isolado reproduzível inclui escalas, acordes, harmonização, voicings, análises, cadência e pivôs tonais. |
+| Documentação técnica | Atendido | Foram criados `docs/music-theory.md` e `docs/harmonic-analysis.md`; arquitetura, scheduler, dependências e este relatório foram atualizados. |
+
+### Estado e limites após a validação
+
+- O pacote é determinístico, sem dependências novas, e isolado do fluxo de execução. Os únicos pontos de contato com o compositor legado são testes de compatibilidade.
+- Não foram executados dispositivos, APIs externas, coletores, telemetria real ou simulada, bibliotecas nativas, FluidSynth, Pedalboard, NVML ou binários do repositório.
+- `ComposerEngine`, seed, voicings, ordem/duração de eventos, scheduler, relógio, API, dashboard e áudio não receberam integração ou alteração nesta fase.
+- A suíte headless não valida instalação limpa com `uv`, sockets/rede, Windows nativo, drivers, reprodução de áudio, latência percebida ou comportamento musical auditivo.
+- Busca de voicings tem limites explícitos de vozes, candidatos e nós; portanto encontra candidatos entre os visitados, não necessariamente um ótimo global.
+- As heurísticas tonais e de contraponto são convenções documentadas. Não estabelecem regras universais nem determinam composição.
+
+**Situação da fase:** código, testes e documentação estão presentes na branch de trabalho; não foi criado commit, push, MR ou merge da Fase 6. A Fase 7 não foi iniciada e aguarda aprovação separada.
