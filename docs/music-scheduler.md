@@ -39,11 +39,13 @@ Política de atraso:
 
 O scheduler pode ser pausado e retomado. A pausa congela o beat, envia note-off para notas sustentadas e descarta a continuação dessas sustentações; eventos ainda pendentes têm deadlines deslocados pelo tempo parado. Não há endpoint HTTP para controle nesta fase.
 
-## Entrada de telemetria do compositor
+## Entrada do mapeador e compositor
 
-Desde a Fase 3, `ComposerEngine.update_composition_state` aceita somente um `TelemetrySnapshot` publicado pelo sampler. O compositor usa utilização CPU e RAM em percentual, além da média aritmética das GPUs individuais com leitura `AVAILABLE`; as ponderações atuais (0,4/0,3/0,3) são renormalizadas sobre as fontes presentes. Estados `WARMING_UP`, `UNAVAILABLE`, `UNSUPPORTED`, `PERMISSION_DENIED`, `ERROR` e `STALE` não são convertidos em zero. Se nenhuma fonte elegível existir, tensão, estado e seção anteriores ficam preservados e o snapshot musical informa `telemetry_available=false`. Essa adaptação mantém o comportamento musical atual, não é ainda o mapeamento de features da Fase 5.
+Desde a Fase 5, `ApplicationRuntime` mantém um worker de `MusicalTelemetryMapper` que lê snapshots publicados no intervalo configurado. Ele executa elegibilidade, features, normalização e suavização fora do scheduler. A saída `MappingSnapshot` é imutável. `CompositionSequencer.after_step` apenas lê esse último snapshot pronto e aplica `energy`/`tension`; não varre as métricas, não deriva contadores e não calcula estatísticas no caminho de note-on.
 
-O compositor e o endpoint `/api/stats` leem snapshots publicados; nenhum deles chama diretamente um coletor. Assim, leituras HTTP e passos musicais não determinam a frequência de coleta. Veja o contrato detalhado em [telemetry.md](telemetry.md).
+O mapeador aceita somente amostras novas e `AVAILABLE` compatíveis. `WARMING_UP`, ausências e amostras stale não viram zero. Pesos são renormalizados sobre grupos presentes; sem uma dimensão válida, o estado aplicado é preservado, marcado como telemetria indisponível/stale e não anunciado como leitura nova. PSI mantém janela de 10 s; rates publicados não são divididos novamente; counters usam baseline/reset monotônico. `perf.thread.*`, métricas do processo do próprio programa, inventário e interface loopback padrão ficam fora das regras. A matriz completa está em [musical-mapping.md](musical-mapping.md) e as fórmulas em [signal-processing.md](signal-processing.md).
+
+O `ComposerEngine.update_composition_state(TelemetrySnapshot)` permanece como método legado para consumidores e fallback configurável. No runtime padrão, `ComposerEngine.apply_mapping_snapshot` recebe as dimensões da Fase 5. O compositor e endpoint `/api/stats` leem snapshots já publicados e nenhum inicia coleta; passos HTTP/musicais não definem a frequência de amostragem. Veja o contrato detalhado em [telemetry.md](telemetry.md).
 
 Este é um scheduler Python de melhor esforço, não hard real-time. O snapshot do scheduler guarda uma janela limitada de até 8192 amostras de atraso de note-on e informa máximo, p95 e número acumulado de amostras. Esses valores descrevem despacho do scheduler no host e não latência ou jitter do dispositivo de áudio.
 

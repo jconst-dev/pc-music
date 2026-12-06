@@ -1,23 +1,24 @@
-# Arquitetura após a Fase 4
+# Arquitetura após a Fase 5
 
 ## Organização
 
 ```text
 src/hardware_pulse/
 ├── application.py               # inicialização e encerramento coordenado
-├── config.py                    # configuração validada por categoria/plataforma
+├── config.py                    # configuração de telemetria, plataforma e mapeamento
 ├── contracts.py                 # interfaces de telemetria, composição e áudio
 ├── api/server.py                # FastAPI lê snapshots já publicados
 ├── audio/audio_engine.py        # backend MIDI FluidSynth opcional
 ├── diagnostics.py               # CLI JSON headless sem inicialização de áudio
 ├── music/
-│   ├── composer_engine.py        # compositor procedural legado, alimentado por snapshots
+│   ├── composer_engine.py        # compositor procedural, consome Energy/Tension publicados
 │   ├── events.py                 # evento MIDI validado e baseado em beats
 │   ├── scheduler.py              # deadlines monotônicos, note-on/off e cancelamento
 │   └── sequencer.py              # produtor de passos sem sleeps acumulativos
 ├── telemetry/
 │   ├── models.py                 # amostras, estados, capabilities e snapshots imutáveis
 │   ├── sampler.py                # workers independentes, histórico e lifecycle
+│   ├── musical_mapping.py        # elegibilidade, features, normalização e dimensões musicais
 │   ├── system_monitor.py         # fachada de compatibilidade sobre o sampler
 │   └── collectors/               # coletores por subsistema, sem inicialização em import
 │       └── linux_advanced.py      # PSI, diskstats e perf_event_open opcional
@@ -38,7 +39,11 @@ flowchart LR
     CPU --> S[Snapshots imutáveis e histórico limitado]
     DEV --> S
     LINUX --> S
-    S --> M[ComposerEngine]
+    S --> MAP[MusicalTelemetryMapper worker]
+    MAP --> FE[Features e sinais normalizados]
+    FE --> MS[MappingSnapshot imutável]
+    MS --> M[ComposerEngine: Energy / Tension]
+    MS --> API
     S --> API[FastAPI]
     M --> Q[MusicalEvent em beats]
     Q --> SEQ[CompositionSequencer]
@@ -49,17 +54,18 @@ flowchart LR
 
 - **Sampler:** inicia explicitamente com o runtime. Cada coletor tem no máximo um worker e uma coleta em andamento; atrasos pulam deadlines vencidos sem rajadas. Erros de um coletor não encerram os demais. Chamadas de sistema síncronas não podem ser interrompidas de forma portátil; o shutdown usa prazo de join e registra workers que permaneçam bloqueados.
 - **Snapshots:** cada publicação é uma visão consistente e imutável do conjunto de medições conhecidas. Métricas preservam seus próprios timestamps, fonte, unidade, escopo, dispositivo e estado. O histórico padrão limita-se a 600 snapshots e não há banco de dados.
-- **Composição:** o compositor recebe somente `TelemetrySnapshot`, no início e na atualização dos passos. Considera métricas percentuais com estado `AVAILABLE`, renormaliza os pesos entre CPU, memória e média das GPUs disponíveis. Se nenhuma delas estiver disponível, preserva estado, tensão e seção anteriores, marca telemetria como indisponível e não introduz zeros.
-- **API:** `/api/stats` lê uma vez `TelemetrySampler.get_snapshot()` e serializa valores, estados, fontes, unidades, timestamps, idade e escopo. Não chama coletores. Antes da primeira publicação, responde com `initialized: false`, capacidades em aquecimento e lista de métricas vazia. A API continua em loopback por padrão.
+- **Mapeamento:** um worker independente processa snapshots pela matriz declarativa da Fase 5, deduplica timestamps e mantém histórico por idade/capacidade. Features, normalizadores e dimensões são publicados como `MappingSnapshot`; nenhum cálculo ocorre no note-on nem na requisição HTTP.
+- **Composição:** `ApplicationRuntime` aplica somente dimensões `AVAILABLE` `energy` e `tension` do último `MappingSnapshot`. Fontes presentes têm pesos renormalizados. Sem uma dimensão nova válida, o compositor preserva os controles anteriores e mantém a dimensão indisponível/stale sem tratá-la como medição nova. As outras dez dimensões são diagnósticas.
+- **API:** `/api/stats` lê uma vez os snapshots publicados de telemetria e composição/mapeamento e serializa estado, fontes, unidades, timestamps, janelas, confiança, contribuições, idade e escopo. Não chama coletores nem o mapeador. Antes da primeira publicação, responde com `initialized: false`, capacidades em aquecimento e lista de métricas vazia. A API continua em loopback por padrão.
 - **Dashboard:** consome o contrato de snapshots, mostra taxas coletadas pelo sampler, escopo e estado de cada leitura. Não calcula taxas de rede no navegador, não enumera conexões, não usa linhas ou pontos artificiais como medições e permanece local/offline.
 - **Provedores Linux avançados:** `linux_pressure` lê PSI/memória comprometida; `linux_diskstats` calcula fila por dispositivo guest; `linux_perf` é opt-in e mede só sua própria thread user-mode com eventos genéricos. Há workers e capabilities independentes. PDH/ETW Windows e provedores de fabricante não estão implementados nesta fase.
-- **Diagnóstico headless:** `hardware-pulse-diagnostics` cria somente o sampler, serializa o snapshot e encerra os workers. Não instancia compositor, áudio, FluidSynth, Pedalboard ou SoundFont.
+- **Diagnóstico headless:** `hardware-pulse-diagnostics` cria sampler e mapeador, serializa snapshots reais/capabilities/regras/features/dimensões/rejeições e encerra os workers. Não instancia compositor, áudio, FluidSynth, Pedalboard ou SoundFont.
 - **Monitor legado:** `SystemMonitor` é apenas uma fachada de compatibilidade; sua serialização não inicia coleta. A função de compatibilidade de uso único inicia o sampler explicitamente e espera pela primeira publicação por até dois segundos.
-- **Música e áudio:** progressões, voicings, eventos, scheduler, backend MIDI e semântica de encerramento da Fase 2 permanecem. O compositor não ganha ainda teoria musical geral, mapeamento avançado ou novas estruturas.
+- **Música e áudio:** progressões, voicings, eventos, scheduler, backend MIDI e semântica de encerramento da Fase 2 permanecem. O mapeamento de métricas é heurístico e não implementa teoria geral, estilo, composição autônoma nova ou DSP.
 
 ## Ciclo de vida
 
-`ApplicationRuntime` inicia o sampler, lê seu snapshot inicial, sobe o servidor e inicia scheduler/sequenciador. No encerramento, sinaliza o runtime, para o scheduler, solicita parada do servidor, libera notas, fecha o backend de áudio e encerra os coletores. Threads próprias não são daemon e recebem join limitado. NVML é importado/inicializado somente no início do seu coletor; seus erros de inicialização e encerramento não são propagados para os demais coletores. FluidSynth e Pedalboard continuam sob inicialização explícita do backend de áudio.
+`ApplicationRuntime` inicia o sampler, calcula um primeiro mapping, inicia o worker de mapeamento e sobe API/scheduler/sequenciador. O worker lê snapshots publicados a cada intervalo independente; o sequenciador lê apenas o último objeto imutável pronto. No encerramento, sinaliza o runtime, para o scheduler, aguarda o worker de mapeamento e a API, libera notas, fecha o backend de áudio e encerra os coletores. Threads próprias não são daemon e recebem join limitado. NVML é importado/inicializado somente no início do seu coletor; seus erros de inicialização e encerramento não são propagados para os demais coletores. FluidSynth e Pedalboard continuam sob inicialização explícita do backend de áudio.
 
 O conjunto tem 14 categorias de coletor e no máximo um worker ativo por categoria; inventários de intervalo único encerram seus workers após a coleta, e perf desabilitado publica somente o estado da opção. O coletor do processo mede a CPU, RSS, memória virtual e threads do próprio Hardware Pulse; CPU de processo é percentual de um núcleo lógico e pode exceder 100% em execução multicore. Os FDs perf pertencem ao worker e são fechados no shutdown; esse coletor não mede a CPU inteira.
 
@@ -72,4 +78,4 @@ O conjunto tem 14 categorias de coletor e no máximo um worker ativo por categor
 - A coleta de métricas e o sequenciador são best-effort Python. O scheduler não é hard real-time; a execução sem driver não comprova playback, latência de dispositivo ou qualidade audível.
 - A única plataforma executada nesta fase continua Ubuntu 24.04.3 em WSL2, x86-64 e CPython 3.12.3. Windows nativo, outros Linux e áudio real não foram validados.
 
-Os contratos e métricas estão em [telemetry.md](telemetry.md); provedores e limites por plataforma estão em [advanced-telemetry.md](advanced-telemetry.md) e [platform-capabilities.md](platform-capabilities.md). A temporização musical está em [music-scheduler.md](music-scheduler.md); resultados de teste e benchmark estão em [validation.md](validation.md).
+Os contratos e métricas estão em [telemetry.md](telemetry.md); regras de elegibilidade e dimensões estão em [musical-mapping.md](musical-mapping.md), e janelas/normalização estão em [signal-processing.md](signal-processing.md). Provedores e limites por plataforma estão em [advanced-telemetry.md](advanced-telemetry.md) e [platform-capabilities.md](platform-capabilities.md). A temporização musical está em [music-scheduler.md](music-scheduler.md); resultados de teste e benchmark estão em [validation.md](validation.md).

@@ -13,6 +13,7 @@ from hardware_pulse.telemetry.models import (
     MetricStatus,
     TelemetrySnapshot,
 )
+from hardware_pulse.telemetry.musical_mapping import MappingSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,9 @@ class CompositionSnapshot:
     next_beat_position: float
     telemetry_available: bool = False
     telemetry_metrics_used: tuple[str, ...] = ()
+    energy: float = 0.0
+    mapping_dimensions_consumed: tuple[str, ...] = ()
+    mapping_degraded: bool = False
 
 
 class ComposerEngine:
@@ -77,8 +81,12 @@ class ComposerEngine:
         self.bpm = (config or MusicConfig()).bpm
         self.state = "IDLE"
         self.tension = 0.0
+        self.energy = 0.0
         self.telemetry_available = False
         self.telemetry_metrics_used: tuple[str, ...] = ()
+        self.mapping_dimensions_consumed: tuple[str, ...] = ()
+        self.mapping_degraded = False
+        self._mapping_snapshot: MappingSnapshot | None = None
         self.section = "INTRO"
         self.current_prog_index = 0
         self.current_chord_index = 0
@@ -117,12 +125,67 @@ class ComposerEngine:
                 next_beat_position=self._steps_processed / 4,
                 telemetry_available=self.telemetry_available,
                 telemetry_metrics_used=self.telemetry_metrics_used,
+                energy=self.energy,
+                mapping_dimensions_consumed=self.mapping_dimensions_consumed,
+                mapping_degraded=self.mapping_degraded,
             )
+
+    def get_mapping_snapshot(self) -> MappingSnapshot | None:
+        """Return the last immutable mapping result for diagnostics and the API."""
+        with self._lock:
+            return self._mapping_snapshot
+
+    def apply_mapping_snapshot(self, snapshot: MappingSnapshot) -> str:
+        """Apply only available Energy/Tension controls; stale values never look measured."""
+        if not isinstance(snapshot, MappingSnapshot):
+            raise TypeError("O compositor requer MappingSnapshot do mapeador musical.")
+        with self._lock:
+            self._mapping_snapshot = snapshot
+            dimensions = {dimension.name: dimension for dimension in snapshot.dimensions}
+            consumed: list[str] = []
+            energy = dimensions.get("energy")
+            tension = dimensions.get("tension")
+            if (
+                energy is not None
+                and energy.status == MetricStatus.AVAILABLE
+                and energy.value is not None
+            ):
+                self.energy = energy.value
+                consumed.append("energy")
+            if (
+                tension is not None
+                and tension.status == MetricStatus.AVAILABLE
+                and tension.value is not None
+            ):
+                self.tension = tension.value * 100.0
+                consumed.append("tension")
+                self._update_state_from_tension()
+            elif energy is not None and energy.status == MetricStatus.AVAILABLE:
+                # Energy is a usable control when load/pressure sources for tension are absent.
+                self._update_state_from_tension(self.energy * 100.0)
+            self.telemetry_available = bool(consumed)
+            self.mapping_dimensions_consumed = tuple(consumed)
+            self.mapping_degraded = snapshot.degraded or any(
+                dimension.degraded
+                for dimension in snapshot.dimensions
+                if dimension.name in {"energy", "tension"}
+            )
+            self.telemetry_metrics_used = tuple(
+                dict.fromkeys(
+                    contribution.metric_name
+                    for name in consumed
+                    for contribution in dimensions[name].contributions
+                )
+            )
+            return self.state
 
     def update_composition_state(self, snapshot: TelemetrySnapshot) -> str:
         if not isinstance(snapshot, TelemetrySnapshot):
             raise TypeError("O compositor requer um TelemetrySnapshot do sampler.")
         with self._lock:
+            self._mapping_snapshot = None
+            self.mapping_dimensions_consumed = ()
+            self.mapping_degraded = False
             values: dict[str, float] = {}
             for metric in snapshot.metrics:
                 if (
@@ -156,25 +219,31 @@ class ComposerEngine:
             self.tension = (
                 sum(values[name] * weight for name, weight in available.items()) / total_weight
             )
+            self.energy = self.tension / 100.0
             self.telemetry_available = True
             self.telemetry_metrics_used = tuple(available)
-            if self.tension < 15:
-                self.state = "IDLE"
-            elif self.tension < 50:
-                self.state = "ACTIVE"
-            else:
-                self.state = "INTENSE"
-
-            measures_completed = self._steps_processed // 16
-            if measures_completed < 2:
-                self.section = "INTRO"
-            elif self.tension > 70:
-                self.section = "PEAK"
-            elif self.tension < 10:
-                self.section = "BREAK"
-            else:
-                self.section = "GROOVE"
+            self._update_state_from_tension()
             return self.state
+
+    def _update_state_from_tension(self, tension: float | None = None) -> None:
+        current_tension = self.tension if tension is None else tension
+        combined_activity = max(current_tension, self.energy * 100.0)
+        if combined_activity < 15:
+            self.state = "IDLE"
+        elif combined_activity < 50:
+            self.state = "ACTIVE"
+        else:
+            self.state = "INTENSE"
+
+        measures_completed = self._steps_processed // 16
+        if measures_completed < 2:
+            self.section = "INTRO"
+        elif current_tension > 70:
+            self.section = "PEAK"
+        elif current_tension < 10:
+            self.section = "BREAK"
+        else:
+            self.section = "GROOVE"
 
     def get_next_step(self, step_index: int) -> list[MusicalEvent]:
         """Emit one 16th-note step; step_index is 0–15 within the current measure."""

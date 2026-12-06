@@ -15,6 +15,7 @@ from hardware_pulse.config import AppConfig
 from hardware_pulse.music.composer_engine import ComposerEngine, CompositionSnapshot
 from hardware_pulse.telemetry.collectors.system import detect_environment
 from hardware_pulse.telemetry.models import TelemetrySnapshot
+from hardware_pulse.telemetry.musical_mapping import MusicalTelemetryMapper
 
 
 class StubMonitor:
@@ -75,6 +76,25 @@ def test_api_includes_initial_coherent_composition_snapshot() -> None:
     assert result["music"]["bpm"] == 80
     assert result["initialized"] is True
     assert result["telemetry"]["metrics"] == []
+
+
+def test_api_exposes_the_last_musical_mapping_snapshot_without_recomputing_it() -> None:
+    composer = ComposerEngine(seed=6)
+    monitor = StubMonitor()
+    mapper = MusicalTelemetryMapper()
+    mapping = mapper.process(
+        monitor.get_snapshot(),
+        now_monotonic=max(monitor.clock(), monitor.snapshot.created_monotonic),
+    )
+    composer.apply_mapping_snapshot(mapping)
+    app = create_app(composer=composer, monitor=monitor, config=AppConfig())
+
+    result = asyncio.run(stats_endpoint(app)())
+
+    assert len(result["musical_mapping"]["dimensions"]) == 12
+    assert result["musical_mapping"]["snapshot_id"] == mapping.snapshot_id
+    assert result["music"]["mapping_dimensions_consumed"] == ()
+    assert monitor.collection_calls == 0
 
 
 def test_api_uses_one_snapshot_instead_of_reading_mutable_composer_fields() -> None:

@@ -25,6 +25,10 @@ Não foi adicionada dependência Python ou nativa. PSI, `/proc/diskstats`, `/pro
 
 PDH, ETW, AMD ADLX/SMI, Intel Level Zero Sysman, Intel PCM e AMD uProf foram avaliados como fontes possíveis, mas não foram adicionados como dependências ou binários: exigem plataforma/hardware/driver ou permissões não verificadas aqui. A matriz, licenças e limitações por provedor estão em [platform-capabilities.md](platform-capabilities.md). Nenhum driver, ferramenta de monitoramento, biblioteca proprietária ou pacote foi instalado nesta fase.
 
+### Mapeamento musical da Fase 5
+
+Não foi adicionada dependência Python, nativa ou de frontend. Elegibilidade, tipos imutáveis, features, estatística, percentis/MAD, normalização logarítmica, suavização e serialização usam a biblioteca padrão (`dataclasses`, `collections`, `math`, `statistics`, `threading`, `time`, `json`). O lockfile não mudou. O módulo de mapeamento importa contratos/modelos do próprio projeto, não inicializa áudio, e o diagnóstico continua sem FluidSynth, Pedalboard e SoundFont.
+
 ## Resolução e instalação reproduzível
 
 - `requires-python` fixa a plataforma validada como candidata: Python 3.12 (`>=3.12,<3.13`). PyPI declara suporte a 3.12 para FastAPI, Uvicorn, pyFluidSynth, Pedalboard, Pytest e psutil; isso confirma compatibilidade declarada por upstream, não execução real em Windows.

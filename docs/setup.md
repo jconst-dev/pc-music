@@ -104,6 +104,12 @@ As variáveis de ambiente reconhecidas são:
 
 Não há carregamento automático de arquivo `.env`; não coloque segredos no repositório. Caminhos relativos são resolvidos a partir de `PC_MUSIC_RESOURCE_ROOT` (ou do diretório do pacote se não definido).
 
+### Mapeamento musical da Fase 5
+
+O runtime usa um worker de mapeamento separado. `PC_MUSIC_MAPPING_ENABLED=false` reverte para o método compositor legado. `PC_MUSIC_MAPPING_UPDATE_INTERVAL` controla a frequência; `PC_MUSIC_MAPPING_*_HORIZON`, `HISTORY_SECONDS`, `HISTORY_CAPACITY` e `MAXIMUM_METRIC_SERIES` controlam janelas/memória. `CPU_WEIGHT`, `MEMORY_WEIGHT`, `GPU_WEIGHT` e `PRESSURE_WEIGHT` controlam grupos de tensão. `PC_MUSIC_MAPPING_DIMENSION_WEIGHTS` e `PC_MUSIC_MAPPING_DIMENSION_DIRECTIONS` recebem objetos JSON para sobrescrever peso (0–10) ou direção (`1`/`-1`) de pares dimensão/métrica declarados. `PC_MUSIC_MAPPING_CPU_TREND_SCALE` define a escala da tendência de CPU em pontos percentuais por segundo. `DEADZONE`, `HYSTERESIS`, `DWELL_SECONDS`, `SMOOTHING_SECONDS`, `RECOVERY_SECONDS`, `SLEW_PER_SECOND`, `STALE_HOLD_SECONDS`, `NORMALIZER_ADAPTATION_SECONDS` e `OUTLIER_CAP` definem sensibilidade e resposta. Referências de escala log/linear estão em `NETWORK_RATE_SCALE`, `STORAGE_RATE_SCALE` e `STORAGE_QUEUE_SCALE`.
+
+`PC_MUSIC_MAPPING_NETWORK_INTERFACE` seleciona explicitamente o agregado de rede e configura o coletor. Sem seleção, um alias só é aceito se for o agregado visível único e não for loopback. `PC_MUSIC_MAPPING_STORAGE_DEVICE` pode limitar as fontes de disco a um device id conhecido no snapshot. Valores, faixas, defaults e fórmulas estão em [musical-mapping.md](musical-mapping.md) e [signal-processing.md](signal-processing.md).
+
 O comando `hardware-pulse` inicia os coletores independentes. A API não inicia nem dispara coletas por requisição. A função legada `get_detailed_stats()` é uma leitura de compatibilidade do snapshot do sampler; no runtime normal a aplicação consome `TelemetrySnapshot` diretamente. Os intervalos candidatos e seus custos observados estão em [telemetry.md](telemetry.md).
 
 ## Funcionamento sem internet
@@ -116,6 +122,7 @@ Depois de instalar as dependências e recursos nativos necessários, o servidor 
 - `uv run ruff check .`: lint.
 - `uv run hardware-pulse-diagnostics --duration 5`: snapshot headless JSON sem FluidSynth, SoundFont ou dispositivo de áudio.
 - `uv run hardware-pulse-diagnostics --duration 5 --advanced`: também opta pela tentativa Linux de `perf_event_open`; Windows PDH não é implementado nesta fase.
+- `uv run hardware-pulse-diagnostics --duration 10 --network-interface eth0 --storage-device sdd`: executa sampler e mapeador reais por vários ciclos e mostra elegibilidade, estatísticas, dimensões e exclusões, ainda sem áudio.
 - Se FluidSynth não carregar, confira a instalação nativa, a arquitetura 64 bits e `PC_MUSIC_NATIVE_LIBRARY_DIR` no Windows.
 - Se o áudio não inicializar em WSL2, registre isso como limitação do ambiente; não substitua por áudio ou telemetria simulados.
 
