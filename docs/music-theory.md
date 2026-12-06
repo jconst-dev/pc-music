@@ -2,7 +2,7 @@
 
 ## Escopo e arquitetura
 
-O pacote `hardware_pulse.music.theory` oferece modelos e operações puras para representar e analisar material musical. Ele não é importado pelo runtime de telemetria, compositor legado, scheduler, API ou backend de áudio. A aplicação continua tocando os mesmos eventos e voicings cadastrados; nesta fase o motor é exercitado por testes de compatibilidade e pode ser usado como biblioteca por código futuro.
+O pacote `hardware_pulse.music.theory` oferece modelos e operações puras para representar e analisar material musical. Ele não é importado pelo runtime de telemetria, compositor legado, scheduler, API ou backend de áudio. O compositor autônomo da Fase 7 reutiliza essas funções durante o planejamento antecipado; o motor teórico continua independente de telemetria e áudio.
 
 Os modelos públicos são dataclasses congeladas, fórmulas são calculadas, e operações equivalentes produzem resultados determinísticos. O pacote usa somente a biblioteca padrão. Ele não acessa sensores, gera eventos por conta própria, escolhe progressões ou inicializa dispositivo/biblioteca nativa.
 
@@ -112,3 +112,7 @@ Os testes validam propriedades em doze classes de altura, conversões MIDI, fór
 - MIDI Field Guide, [números de nota e referência A4](https://midi.community/docs/notes/); Miller Puckette, [The Theory and Technique of Electronic Music, frequência](https://msp.ucsd.edu/techniques/latest/book.pdf).
 
 Essas fontes apresentam convenções ocidentais específicas. As regras implementadas são um subconjunto documentado e não definem uma teoria universal para toda música.
+
+## Uso pelo compositor autônomo — Fase 7
+
+O pacote `music/composition` usa `KeyContext`, `harmonize_scale()`, `build_diatonic_chord()`, `analyze_chord()`, `functional_possibilities()`, `generate_voicings()`, `TimeSignature`, `RhythmicPattern` e `place_rhythmic_event()`. A composição escolhe estruturas geradas em tempo de planejamento; não altera o contrato puro dessas operações, não duplica fórmulas e não chama teoria no caminho de note-on. Limites, pesos e resultados estão em [autonomous-composer.md](autonomous-composer.md) e [composition-planning.md](composition-planning.md).

@@ -316,6 +316,48 @@ function updateMusic(music, mapping) {
         renderRows('music-list', [['Estado musical', 'indisponível']]);
         return;
     }
+    if (music.mode === 'autonomous') {
+        const objective = music.objective || {};
+        const motif = music.active_motif || {};
+        const dimensions = music.dimensions_used || [];
+        const sources = [...new Set((music.dimension_sources || [])
+            .flatMap(([, values]) => values || []))];
+        const fallbacks = (music.fallback_reasons || [])
+            .map(([name, reason]) => `${name}: ${reason}`);
+        const recentEvaluations = music.recent_evaluations || [];
+        const selectedEvaluations = recentEvaluations
+            .filter((item) => item.selected)
+            .slice(-8)
+            .map((item) => `${item.candidate} ${Number(item.score).toFixed(2)}`);
+        const evaluations = recentEvaluations
+            .slice(-5)
+            .map((item) => `${item.candidate} ${Number(item.score).toFixed(2)} · ${(item.explanation || []).join(', ')}`);
+        const durations = [...(music.planning_duration_history || [])]
+            .map(Number)
+            .filter(Number.isFinite)
+            .sort((left, right) => left - right);
+        const p95 = durations.length
+            ? durations[Math.min(durations.length - 1, Math.floor(durations.length * 0.95))]
+            : null;
+        renderRows('music-list', [
+            ['Modo / estado', `autônomo · ${music.state}`],
+            ['Tonalidade / acorde', `${music.key} · ${music.current_chord}`],
+            ['Frase / objetivo', `#${music.phrase_index} · compasso ${music.phrase_measure + 1} · tensão ${objective.desired_tension === undefined
+                ? 'indisponível' : `${(Number(objective.desired_tension) * 100).toFixed(1)}%`} · ${(objective.function_arc || []).join(' → ') || 'aguardando plano'}`],
+            ['Motivo / transformações', `${motif.transformation || 'aguardando plano'} · ${(music.motif_transformations || []).join(', ') || 'sem variações ainda'}`],
+            ['Dimensões / fontes', `${dimensions.join(', ') || 'política musical neutra'} · ${sources.join(', ') || 'nenhuma fonte elegível'}`],
+            ['Fallbacks', fallbacks.join('; ') || 'nenhum'],
+            ['Busca / seleção', `${music.candidates_visited} visitados · ${music.candidates_evaluated} avaliados · ${music.candidates_rejected} rejeitados · ${music.operations_used} operações · ${selectedEvaluations.join('; ') || 'aguardando plano'}`],
+            ['Avaliações recentes', evaluations.join('; ') || 'aguardando plano'],
+            ['Planejamento', `${music.planning_samples} planos · p95 / último ${p95 === null
+                ? 'sem amostras'
+                : `${(p95 * 1000).toFixed(2)} / ${(Number(music.planning_duration_seconds) * 1000).toFixed(2)} ms`}`],
+            ['Passos / eventos', `${music.steps_emitted} emitidos · ${music.steps_skipped} pulados · ${music.events_emitted} fornecidos · ${music.planned_event_count} planejados`],
+            ['Replanejamentos / lacunas / falhas', `${music.replans} / ${music.planning_gaps} / ${music.failures}`],
+            ['Memória musical', `${music.memory?.recent_event_count ?? 0} eventos · ${music.memory?.phrase_count ?? 0} frases · ${music.memory?.motif_count ?? 0} motivos · intervalos ${(music.memory?.recent_melodic_intervals || []).join(', ') || '—'} · slots ${(music.memory?.recent_rhythm_slots || []).join(', ') || '—'}`],
+        ]);
+        return;
+    }
     const telemetryLabel = music.telemetry_available
         ? (music.telemetry_metrics_used || []).join(', ')
         : 'indisponível; estado musical preservado';

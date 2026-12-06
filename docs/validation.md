@@ -557,3 +557,113 @@ Uma medição separada de sete subprocessos novos importando `hardware_pulse.mus
 - As heurísticas tonais e de contraponto são convenções documentadas. Não estabelecem regras universais nem determinam composição.
 
 **Situação da fase:** código, testes e documentação estão presentes na branch de trabalho; não foi criado commit, push, MR ou merge da Fase 6. A Fase 7 não foi iniciada e aguarda aprovação separada.
+
+**Atualização posterior:** após esse registro, o usuário autorizou o commit da Fase 6. A entrega foi registrada em `10b5dd2` (`feat: implement independent music theory and harmonic analysis engine`) na branch `feat/autonomous-composer`; a Fase 7 foi aprovada em seguida.
+
+---
+
+## Fase 7 — compositor autônomo
+
+**Data:** 2026-12-05
+**Ambiente:** Ubuntu 24.04.3 em WSL2, x86-64, CPython 3.12.3; escopo real de telemetria `wsl_guest`.
+
+### Verificações locais
+
+| Verificação | Resultado |
+|---|---|
+| `.venv/bin/pytest -q` | **419 passed, 1 skipped**, 2,62 s. O skip é `tests/test_api.py:211`: o sandbox bloqueia socket local (`Operation not permitted`). Houve um warning transitivo de depreciação `opentelemetry._logs` importado pelo FastAPI. |
+| `.venv/bin/ruff check .` | Aprovado, sem violações. |
+| Ruff format nos 24 arquivos Python alterados da Fase 7 | Aprovado, todos formatados. |
+| `git diff --check` | Aprovado, sem whitespace inválido. |
+| `uv sync --locked` / `uv lock --check` | Não executados: `uv` não está instalado nem disponível no `PATH`. Nenhum instalador foi executado; `pyproject.toml` e `uv.lock` não foram alterados. |
+
+### Benchmark isolado
+
+Comando: `PYTHONPATH=src ./.venv/bin/python benchmarks/autonomous_composer.py --iterations 100`. O benchmark usa a política musical neutra explícita, não lê telemetria e não inicializa áudio. Tempos em microssegundos por chamada:
+
+| Operação | Média | p50 | p95 | Máximo |
+|---|---:|---:|---:|---:|
+| Geração harmônica e seleção | 398,83 | 374,02 | 493,64 | 1.390,95 |
+| Geração/avaliação/seleção rítmica | 2.190,04 | 2.123,18 | 2.751,97 | 3.304,33 |
+| Geração/avaliação/seleção melódica | 471,25 | 452,55 | 556,44 | 1.023,22 |
+| Busca de voicing | 110,83 | 91,75 | 168,54 | 343,29 |
+| Avaliação de candidato | 2,43 | 1,80 | 3,32 | 11,64 |
+| Seleção de candidato | 6,43 | 5,79 | 9,42 | 36,64 |
+| Transformação de motivo | 10,37 | 10,23 | 10,52 | 23,12 |
+| Planejamento de frase de quatro compassos | 17.212,26 | 16.723,32 | 21.217,69 | 28.350,39 |
+
+Esses números são medições Python isoladas deste WSL2, sem telemetria e sem instrumentação `tracemalloc`; não são tempo real nem desempenho de áudio.
+
+### Piloto com telemetria real e sink silencioso
+
+Comando: `PYTHONPATH=src ./.venv/bin/python benchmarks/autonomous_session.py --duration-seconds 10 --startup-timeout-seconds 20`. O sampler e o `MusicalTelemetryMapper` consumiram fontes reais do guest. O `SilentSink` contou chamadas sem emitir som; nenhuma biblioteca nativa, driver ou dispositivo de áudio foi aberto.
+
+| Medida | Resultado observado |
+|---|---:|
+| Tempo integrado / duração solicitada | 10,000633 / 10 s |
+| Dimensões elegíveis vistas | 9 de 12: dynamics, energy, harmonic_complexity, rhythmic_density, stability, syncopation, tension, texture_density, transition_pressure |
+| Fontes vistas | `psutil`, `linux.proc_pressure`, `linux.proc_diskstats` |
+| CPU global média / p95 / máximo | 1,72% / 5,4% / 5,4% |
+| CPU do processo média / p95 / máximo (um núcleo lógico) | 6,99% / 8,0% / 8,0% |
+| RSS média / p95 / máximo | 27.707.801,6 / 30.224.384 / 30.224.384 bytes |
+| RSS primeira / última amostra, diferença | 25.243.648 / 30.224.384 / +4.980.736 bytes |
+| Mapeamentos: amostras, média / p95 / máximo | 48; 7,111 / 10,627 / 11,205 ms |
+| Passos / pulados / eventos fornecidos | 54 / 0 / 41 |
+| Candidatos visitados / avaliados / rejeitados | 231 / 231 / 0 |
+| Operações contabilizadas / planos | 999 / 3 |
+| Planejamento de frase: média / p95 / máximo | 13,683 / 14,888 / 14,888 ms, 3 planos |
+| Limite observado da memória de eventos / do buffer | 89 / 89 eventos |
+| Note-ons / note-offs no sink | 41 / 41 |
+| Descartes por atraso / passos perdidos / falhas | 0 / 0 / 0 |
+| Atraso de despacho p95 / máximo | 1,860 / 5,239 ms |
+| Fila / notas ativas depois do shutdown | 0 / 0 |
+| Threads de coletor, mapeador, sequenciador, compositor e scheduler após shutdown | todas encerradas |
+
+No piloto, `brightness`, `melodic_activity` e `novelty` não se tornaram elegíveis. Warming-up e confiança abaixo do limite produziram fallbacks explícitos; ausência não foi transformada em zero. Uma observação de plano teve tonalidade configurada C major e arco funcional `tonic → predominant → dominant → tonic`, usando as nove dimensões e fontes acima. O snapshot preservou pitches e slots rítmicos gerados para diagnóstico; isso não é uma gravação nem uma afirmação de qualidade auditiva.
+
+### Sessão autônoma prolongada de referência
+
+Comando executado: `PYTHONPATH=src ./.venv/bin/python benchmarks/autonomous_session.py --duration-seconds 1800 --startup-timeout-seconds 20`. O processo retornou `result=completed`, duração solicitada de 1.800 s e 1.800 amostras de CPU do sistema e do processo. Essa execução usou sampler/mapeador reais em `wsl_guest`, `AutonomousComposerEngine`, sequenciador, scheduler e `SilentSink`; não abriu áudio. O script daquela execução não expunha `integrated_elapsed_seconds` nem crescimento inicial/final de RSS.
+
+| Medida | Resultado observado |
+|---|---:|
+| Dimensões elegíveis vistas | 9 de 12: dynamics, energy, harmonic_complexity, rhythmic_density, stability, syncopation, tension, texture_density, transition_pressure |
+| Fontes observadas | `psutil`, `linux.proc_pressure`, `linux.proc_diskstats` |
+| CPU global média / p95 / máximo | 1,804% / 5,0% / 15,7% |
+| CPU do processo média / p95 / máximo (um núcleo lógico) | 8,419% / 11,0% / 20,0% |
+| RSS média / p95 / máximo | 46.216.552 / 47.149.056 / 47.149.056 bytes |
+| Mapeamentos: amostras / média / p95 / máximo | 6.866 / 11,352 / 23,450 / 110,271 ms; 0 erros |
+| Passos processados / pulados | 9.601 / 0 |
+| Eventos fornecidos ao scheduler | 4.806 |
+| Candidatos visitados / avaliados / rejeitados | 12.046 / 12.046 / 0 |
+| Operações contabilizadas / planos | 51.214 / 153 |
+| Planejamento, últimas 64 frases: média / p95 / máximo | 14,661 / 20,673 / 27,598 ms |
+| Memória musical no snapshot final: eventos / frases / motivos | 128 / 8 / 8; capacidades configuradas de eventos/frases/motivos: 128 / 8 / 8 |
+| Replanejamentos / lacunas / falhas | 1 / 0 / 0 |
+| Note-ons / note-offs contados pelo sink | 4.806 / 4.806 |
+| Descartes por atraso / eventos cancelados | 0 / 0 |
+| Atraso de despacho p95 / máximo | 0,808 / 64,173 ms |
+| Fila do scheduler / notas ativas após shutdown | 0 / 0 |
+| Erros de sequenciador; workers de sampler, mapeador, sequenciador e compositor após shutdown | nenhum; todos encerrados |
+
+O máximo de despacho de 64,173 ms ficou abaixo do limiar configurado de descarte de note-on de 75 ms nessa execução, mas isso não constitui garantia temporal. O snapshot final manteve 59 eventos planejados no buffer do compositor; a revisão posterior passou a limpar esse buffer e a memória no shutdown, verificada no piloto final de 10 s acima, em que ambos terminaram em zero.
+
+Essa sessão completa foi executada antes de três refinamentos da revisão final: continuidade de pitch entre frases, aplicação do mapeamento autônomo pelo worker dedicado (sem revalidar o snapshot no `after_step`) e limpeza explícita da memória/buffer no shutdown. A versão final passou 419 testes e o piloto real de 10 s. Uma tentativa de repetir a sessão longa sobre a versão final não produziu relatório recuperável: o comando terminou sem JSON e o arquivo de captura ficou vazio; ela não é contada como sessão completa da versão final. Portanto, a sessão de 30 min é evidência válida do motor autônomo e da integração real de referência, mas não verifica por 30 min as três correções finais.
+
+### Critérios de aceite da Fase 7
+
+| Critério | Estado | Evidência e limite |
+|---|---|---|
+| Planejamento antecipado de frases | Atendido | Buffer de 2–3 frases; busca fora do sequenciador; frases de 2–8 compassos. |
+| Progressões harmônicas algorítmicas | Atendido | Campo harmônico/funções da teoria F6, candidatos e cadência em contexto; sem catálogo de progressões completas. |
+| Geração melódica, baixo e ritmo contextual | Atendido estruturalmente | Escala/acorde, continuidade, linhas de baixo e padrões com pausas; validação auditiva pendente. |
+| Transformação de motivos e memória limitada | Atendido | Operações testadas, memória em deques limitados e limpa no shutdown final; sessão de referência atingiu as capacidades configuradas. |
+| Geração, avaliação explicável e seleção | Atendido | Alternativas harmônicas, rítmicas e melódicas com componentes, explicação e seleção marcada em snapshot. |
+| Integração de dimensões musicais reais | Parcial | 9 de 12 dimensões se tornaram elegíveis no WSL2; brightness, melodic_activity e novelty ficaram em fallback. Nenhuma ausência virou zero. |
+| Determinismo e diversidade | Atendido em condições controladas | Seed local; testes com mesma seed e seeds diferentes; sessão ao vivo não é determinística. |
+| Scheduler e compositor legado | Atendido estruturalmente | Mesmo `MusicalEvent`, instrumentos e canais; legacy continua padrão; busca não ocorre no caminho de note-on. |
+| Limites de busca, memória e buffer | Atendido | Testes de orçamento e milhares de eventos; referência dinâmica observou 128 eventos e buffer limitado. |
+| Sessão prolongada, benchmarks e testes | Parcial | Benchmark isolado e uma sessão de referência completa de 1.800 s; falta repetição de 30 min sobre a revisão final e comparação A/B equivalente. 419 testes passaram, 1 teste de socket foi bloqueado pelo sandbox. |
+| Documentação | Atendido | Arquitetura, geração, memória, mapeamento, scheduler, limites e resultados registrados; áudio e Windows seguem pendentes. |
+
+O benchmark isolado usou política neutra explicitamente identificada e não representa telemetria real. As sessões integradas acima usam fontes reais; o sink não gera som. A Fase 8 não foi iniciada.

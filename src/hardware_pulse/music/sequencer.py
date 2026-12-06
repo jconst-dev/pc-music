@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hardware_pulse.music.composer_engine import ComposerEngine
+from hardware_pulse.contracts import CompositionEngine
 from hardware_pulse.music.scheduler import MonotonicClock, MusicalScheduler
 
 
@@ -23,7 +23,7 @@ class CompositionSequencer:
 
     def __init__(
         self,
-        composer: ComposerEngine,
+        composer: CompositionEngine,
         scheduler: MusicalScheduler,
         *,
         clock: MonotonicClock | None = None,

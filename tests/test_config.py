@@ -4,6 +4,7 @@ import pytest
 
 from hardware_pulse.config import (
     AppConfig,
+    CompositionConfig,
     ConfigurationError,
     MusicalMappingConfig,
     TelemetryIntervals,
@@ -19,6 +20,7 @@ def test_default_configuration_uses_loopback_and_existing_music_settings() -> No
     assert config.music.bpm == 80
     assert config.sample_rate == 44100
     assert config.buffer_size == 512
+    assert config.composition.mode == "legacy"
 
 
 @pytest.mark.parametrize(
@@ -41,6 +43,42 @@ def test_invalid_settings_are_rejected(setting: str, value: str) -> None:
 def test_non_numeric_setting_has_clear_error() -> None:
     with pytest.raises(ConfigurationError, match="numérica inválida"):
         AppConfig.from_env({"PC_MUSIC_PORT": "abc"})
+
+
+def test_autonomous_composer_configuration_is_explicit_and_bounded() -> None:
+    config = AppConfig.from_env(
+        {
+            "PC_MUSIC_COMPOSER_MODE": "autonomous",
+            "PC_MUSIC_COMPOSER_SEED": "42",
+            "PC_MUSIC_COMPOSER_PHRASE_MEASURES": "6",
+            "PC_MUSIC_COMPOSER_OPERATION_BUDGET": "4096",
+            "PC_MUSIC_COMPOSER_EVALUATION_WEIGHTS": '{"coerência_harmônica":4,"variedade":1}',
+        }
+    )
+    assert config.composition.mode == "autonomous"
+    assert config.composition.seed == 42
+    assert config.composition.phrase_measures == 6
+    assert config.composition.operation_budget == 4096
+    assert config.composition.evaluation_weights == (
+        ("coerência_harmônica", 4.0),
+        ("variedade", 1.0),
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"mode": "surprise"},
+        {"phrase_measures": 1},
+        {"candidates_per_decision": 0},
+        {"operation_budget": 0},
+        {"planning_buffer_phrases": 8},
+        {"minimum_confidence": 1.5},
+    ],
+)
+def test_autonomous_composer_rejects_invalid_limits(kwargs) -> None:
+    with pytest.raises(ConfigurationError):
+        CompositionConfig(**kwargs)
 
 
 def test_telemetry_intervals_have_per_category_defaults_and_legacy_override() -> None:

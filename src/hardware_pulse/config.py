@@ -276,6 +276,114 @@ class MusicConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class CompositionConfig:
+    """Explicit composer selection and bounded autonomous-planning controls."""
+
+    mode: str = "legacy"
+    seed: int = 0
+    key: str = "C"
+    scale: str = "major"
+    phrase_measures: int = 4
+    candidates_per_decision: int = 8
+    operation_budget: int = 1024
+    planning_buffer_phrases: int = 2
+    maximum_dimension_age_seconds: float = 10.0
+    minimum_confidence: float = 0.2
+    minimum_quality: float = 0.2
+    memory_event_capacity: int = 128
+    memory_phrase_capacity: int = 8
+    memory_motif_capacity: int = 8
+    maximum_voicings: int = 4
+    evaluation_weights: tuple[tuple[str, float], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.mode not in {"legacy", "autonomous"}:
+            raise ConfigurationError("PC_MUSIC_COMPOSER_MODE deve ser legacy ou autonomous.")
+        if not isinstance(self.seed, int) or isinstance(self.seed, bool):
+            raise ConfigurationError("PC_MUSIC_COMPOSER_SEED deve ser inteiro.")
+        if not isinstance(self.key, str) or not self.key.strip():
+            raise ConfigurationError("A tonalidade inicial deve ser texto não vazio.")
+        object.__setattr__(self, "key", self.key.strip())
+        allowed_scales = {
+            "major",
+            "natural_minor",
+            "harmonic_minor",
+            "melodic_minor",
+            "dorian",
+            "phrygian",
+            "lydian",
+            "mixolydian",
+            "locrian",
+        }
+        if self.scale not in allowed_scales:
+            raise ConfigurationError("PC_MUSIC_COMPOSER_SCALE não é um modo tonal suportado.")
+        integer_ranges = {
+            "phrase_measures": (2, 8),
+            "candidates_per_decision": (1, 16),
+            "operation_budget": (64, 100_000),
+            "planning_buffer_phrases": (2, 3),
+            "memory_event_capacity": (16, 4096),
+            "memory_phrase_capacity": (1, 128),
+            "memory_motif_capacity": (1, 128),
+            "maximum_voicings": (1, 16),
+        }
+        for name, (minimum, maximum) in integer_ranges.items():
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not minimum <= value <= maximum
+            ):
+                raise ConfigurationError(
+                    f"composition.{name} deve estar entre {minimum} e {maximum}."
+                )
+        if (
+            isinstance(self.maximum_dimension_age_seconds, bool)
+            or not isinstance(self.maximum_dimension_age_seconds, (int, float))
+            or not math.isfinite(self.maximum_dimension_age_seconds)
+            or not 0.1 <= self.maximum_dimension_age_seconds <= 3600
+        ):
+            raise ConfigurationError("A idade máxima da dimensão deve estar entre 0.1 e 3600 s.")
+        for name in ("minimum_confidence", "minimum_quality"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0.0 <= value <= 1.0
+            ):
+                raise ConfigurationError(f"composition.{name} deve estar entre 0 e 1.")
+        allowed_weight_names = {
+            "coerência_harmônica",
+            "continuidade_musical",
+            "adequação_telemetria",
+            "identidade_motívica",
+            "desenvolvimento",
+            "variedade",
+        }
+        if not isinstance(self.evaluation_weights, tuple):
+            raise ConfigurationError("evaluation_weights precisa ser uma tupla imutável.")
+        seen_weights: set[str] = set()
+        normalized_weights = []
+        for item in self.evaluation_weights:
+            if not isinstance(item, tuple) or len(item) != 2:
+                raise ConfigurationError("evaluation_weights requer pares nome/peso.")
+            name, value = item
+            if (
+                name not in allowed_weight_names
+                or name in seen_weights
+                or isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0 <= value <= 10
+            ):
+                raise ConfigurationError("Peso de avaliação desconhecido, duplicado ou inválido.")
+            seen_weights.add(name)
+            normalized_weights.append((name, float(value)))
+        object.__setattr__(self, "evaluation_weights", tuple(sorted(normalized_weights)))
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     host: str = "127.0.0.1"
     port: int = 8321
@@ -289,6 +397,7 @@ class AppConfig:
     telemetry_intervals: TelemetryIntervals = TelemetryIntervals()
     telemetry_platform: TelemetryPlatformOptions = TelemetryPlatformOptions()
     musical_mapping: MusicalMappingConfig = MusicalMappingConfig()
+    composition: CompositionConfig = CompositionConfig()
     logging_level: str = "INFO"
     music: MusicConfig = MusicConfig()
     resource_root: Path = Path(__file__).resolve().parent
@@ -315,6 +424,8 @@ class AppConfig:
             raise ConfigurationError("telemetry_platform precisa ser TelemetryPlatformOptions.")
         if not isinstance(self.musical_mapping, MusicalMappingConfig):
             raise ConfigurationError("musical_mapping precisa ser MusicalMappingConfig.")
+        if not isinstance(self.composition, CompositionConfig):
+            raise ConfigurationError("composition precisa ser CompositionConfig.")
         allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.logging_level.upper() not in allowed_levels:
             message = "PC_MUSIC_LOG_LEVEL deve ser DEBUG, INFO, WARNING, ERROR ou CRITICAL."
@@ -348,6 +459,28 @@ class AppConfig:
             buffer_size = int(values.get("PC_MUSIC_BUFFER_SIZE", "512"))
             telemetry_interval = float(values.get("PC_MUSIC_TELEMETRY_INTERVAL", "1.0"))
             bpm = int(values.get("PC_MUSIC_BPM", "80"))
+            composition = CompositionConfig(
+                mode=values.get("PC_MUSIC_COMPOSER_MODE", "legacy").strip().lower(),
+                seed=int(values.get("PC_MUSIC_COMPOSER_SEED", "0")),
+                key=values.get("PC_MUSIC_COMPOSER_KEY", "C"),
+                scale=values.get("PC_MUSIC_COMPOSER_SCALE", "major").strip().lower(),
+                phrase_measures=int(values.get("PC_MUSIC_COMPOSER_PHRASE_MEASURES", "4")),
+                candidates_per_decision=int(values.get("PC_MUSIC_COMPOSER_CANDIDATES", "8")),
+                operation_budget=int(values.get("PC_MUSIC_COMPOSER_OPERATION_BUDGET", "1024")),
+                planning_buffer_phrases=int(values.get("PC_MUSIC_COMPOSER_BUFFER_PHRASES", "2")),
+                maximum_dimension_age_seconds=float(
+                    values.get("PC_MUSIC_COMPOSER_DIMENSION_MAX_AGE", "10")
+                ),
+                minimum_confidence=float(values.get("PC_MUSIC_COMPOSER_MIN_CONFIDENCE", "0.2")),
+                minimum_quality=float(values.get("PC_MUSIC_COMPOSER_MIN_QUALITY", "0.2")),
+                memory_event_capacity=int(values.get("PC_MUSIC_COMPOSER_MEMORY_EVENTS", "128")),
+                memory_phrase_capacity=int(values.get("PC_MUSIC_COMPOSER_MEMORY_PHRASES", "8")),
+                memory_motif_capacity=int(values.get("PC_MUSIC_COMPOSER_MEMORY_MOTIFS", "8")),
+                maximum_voicings=int(values.get("PC_MUSIC_COMPOSER_MAX_VOICINGS", "4")),
+                evaluation_weights=_parse_composition_weights(
+                    values.get("PC_MUSIC_COMPOSER_EVALUATION_WEIGHTS", "")
+                ),
+            )
             telemetry_names = {
                 "cpu_seconds": "CPU",
                 "memory_seconds": "MEMORY",
@@ -495,6 +628,7 @@ class AppConfig:
             telemetry_intervals=telemetry_intervals,
             telemetry_platform=telemetry_platform,
             musical_mapping=musical_mapping,
+            composition=composition,
             logging_level=values.get("PC_MUSIC_LOG_LEVEL", "INFO").strip().upper(),
             music=MusicConfig(bpm=bpm),
             resource_root=root,
@@ -511,6 +645,25 @@ def _parse_mapping_overrides(value: str, name: str) -> tuple[tuple[str, object],
     if not isinstance(parsed, dict):
         raise ConfigurationError(f"{name} deve conter um objeto JSON.")
     return tuple(parsed.items())
+
+
+def _parse_composition_weights(value: str) -> tuple[tuple[str, float], ...]:
+    if not value.strip():
+        return ()
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ConfigurationError(
+            "PC_MUSIC_COMPOSER_EVALUATION_WEIGHTS deve conter um objeto JSON."
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise ConfigurationError("PC_MUSIC_COMPOSER_EVALUATION_WEIGHTS deve conter um objeto JSON.")
+    if any(
+        isinstance(weight, bool) or not isinstance(weight, (int, float))
+        for weight in parsed.values()
+    ):
+        raise ConfigurationError("Pesos de avaliação devem ser números.")
+    return tuple((name, float(weight)) for name, weight in parsed.items())
 
 
 def _parse_bool(value: str, name: str) -> bool:

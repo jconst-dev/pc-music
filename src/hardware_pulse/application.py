@@ -12,9 +12,10 @@ from hardware_pulse.audio.audio_engine import AudioEngine
 from hardware_pulse.config import AppConfig, ConfigurationError, MusicalMappingConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
 from hardware_pulse.music.composer_engine import ComposerEngine
+from hardware_pulse.music.composition import AutonomousComposerEngine
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
-from hardware_pulse.telemetry.musical_mapping import MusicalTelemetryMapper
+from hardware_pulse.telemetry.musical_mapping import DIMENSIONS, MusicalTelemetryMapper
 from hardware_pulse.telemetry.sampler import TelemetrySampler
 
 logger = logging.getLogger(__name__)
@@ -22,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 def music_loop(
     engine: AudioBackend,
-    composer: ComposerEngine,
+    composer: CompositionEngine,
     monitor: TelemetryCollector | None = None,
     *,
     stop_event: threading.Event | None = None,
@@ -31,10 +32,17 @@ def music_loop(
     stop = stop_event or threading.Event()
     mapping_engine: MusicalTelemetryMapper | None = None
     mapping_thread: threading.Thread | None = None
+    composer_config = getattr(composer, "config", None)
+    autonomous = getattr(composer_config, "mode", None) == "autonomous"
     if monitor is not None:
         monitor.start()
         if callable(getattr(composer, "apply_mapping_snapshot", None)):
-            mapping_engine = MusicalTelemetryMapper(MusicalMappingConfig())
+            consumed_dimensions = (
+                frozenset(DIMENSIONS) if autonomous else frozenset({"energy", "tension"})
+            )
+            mapping_engine = MusicalTelemetryMapper(
+                MusicalMappingConfig(), composer_dimensions=consumed_dimensions
+            )
             initial_snapshot = monitor.get_snapshot()
             mapping_engine.process(
                 initial_snapshot,
@@ -52,12 +60,14 @@ def music_loop(
                 while not stop.wait(interval):
                     try:
                         telemetry_snapshot = monitor.get_snapshot()
-                        mapping_engine.process(
+                        mapping_snapshot = mapping_engine.process(
                             telemetry_snapshot,
                             now_monotonic=max(
                                 time.monotonic(), telemetry_snapshot.created_monotonic
                             ),
                         )
+                        if autonomous:
+                            composer.apply_mapping_snapshot(mapping_snapshot)
                     except Exception:
                         logger.exception("Falha isolada no mapeamento da music_loop.")
 
@@ -69,13 +79,17 @@ def music_loop(
             mapping_thread.start()
 
     scheduler = MusicalScheduler(engine, composer.bpm)
+    composer_start = getattr(composer, "start", None)
+    if callable(composer_start):
+        composer_start()
     scheduler.start()
 
     def update_for_next_step() -> None:
         if monitor is not None:
             if mapping_engine is None:
-                composer.update_composition_state(monitor.get_snapshot())
-            else:
+                if not autonomous:
+                    composer.update_composition_state(monitor.get_snapshot())
+            elif not autonomous:
                 mapping_snapshot = mapping_engine.get_snapshot()
                 if mapping_snapshot is not None:
                     composer.apply_mapping_snapshot(mapping_snapshot)
@@ -93,6 +107,9 @@ def music_loop(
         if mapping_thread is not None and mapping_thread is not threading.current_thread():
             mapping_thread.join(timeout=5.0)
         scheduler.stop()
+        composer_stop = getattr(composer, "stop", None)
+        if callable(composer_stop):
+            composer_stop()
 
 
 class ApplicationRuntime:
@@ -127,7 +144,21 @@ class ApplicationRuntime:
             and config.musical_mapping.enabled
             and callable(getattr(composer, "apply_mapping_snapshot", None))
         ):
-            self.mapping_engine = MusicalTelemetryMapper(config.musical_mapping)
+            consumed_dimensions = (
+                frozenset(DIMENSIONS)
+                if config.composition.mode == "autonomous"
+                else frozenset({"energy", "tension"})
+            )
+            self.mapping_engine = MusicalTelemetryMapper(
+                config.musical_mapping, composer_dimensions=consumed_dimensions
+            )
+        elif self.mapping_engine is not None:
+            consumed_dimensions = (
+                frozenset(DIMENSIONS)
+                if config.composition.mode == "autonomous"
+                else frozenset({"energy", "tension"})
+            )
+            self.mapping_engine.configure_composer_dimensions(consumed_dimensions)
         self.stop_event = threading.Event()
         self.scheduler: MusicalScheduler | None = None
         self.sequencer: CompositionSequencer | None = None
@@ -151,6 +182,9 @@ class ApplicationRuntime:
             self._refresh_mapping_once()
             self._start_mapping_worker()
             self._apply_composition_controls()
+            composer_start = getattr(self.composer, "start", None)
+            if callable(composer_start):
+                composer_start()
 
             self._start_api_server()
             self.scheduler = self.scheduler_factory(self.audio, self.composer.bpm)
@@ -197,6 +231,13 @@ class ApplicationRuntime:
             if self.mapping_thread.is_alive():
                 logger.error("A thread de mapeamento não encerrou dentro do prazo de shutdown.")
 
+        composer_stop = getattr(self.composer, "stop", None)
+        if callable(composer_stop):
+            try:
+                composer_stop()
+            except Exception:
+                logger.exception("Falha ao encerrar o planejador do compositor.")
+
         if server_thread is not None and server_thread is not threading.current_thread():
             server_thread.join(timeout=5.0)
             if server_thread.is_alive():
@@ -224,8 +265,9 @@ class ApplicationRuntime:
 
     def _apply_composition_controls(self) -> None:
         if self.mapping_engine is None:
-            self.composer.update_composition_state(self.monitor.get_snapshot())
-        else:
+            if self.config.composition.mode != "autonomous":
+                self.composer.update_composition_state(self.monitor.get_snapshot())
+        elif self.config.composition.mode != "autonomous":
             mapping_snapshot = self.mapping_engine.get_snapshot()
             if mapping_snapshot is not None:
                 self.composer.apply_mapping_snapshot(mapping_snapshot)
@@ -233,7 +275,8 @@ class ApplicationRuntime:
 
     def _refresh_mapping_once(self) -> None:
         if self.mapping_engine is None:
-            self.composer.update_composition_state(self.monitor.get_snapshot())
+            if self.config.composition.mode != "autonomous":
+                self.composer.update_composition_state(self.monitor.get_snapshot())
             return
         telemetry_snapshot = self.monitor.get_snapshot()
         now = max(time.monotonic(), telemetry_snapshot.created_monotonic)
@@ -256,7 +299,11 @@ class ApplicationRuntime:
             try:
                 telemetry_snapshot = self.monitor.get_snapshot()
                 now = max(time.monotonic(), telemetry_snapshot.created_monotonic)
-                self.mapping_engine.process(telemetry_snapshot, now_monotonic=now)
+                mapping_snapshot = self.mapping_engine.process(
+                    telemetry_snapshot, now_monotonic=now
+                )
+                if self.config.composition.mode == "autonomous":
+                    self.composer.apply_mapping_snapshot(mapping_snapshot)
             except Exception:
                 logger.exception("Falha isolada ao processar snapshot de mapeamento musical.")
 
@@ -321,7 +368,10 @@ def main(config: AppConfig | None = None) -> None:
     runtime: ApplicationRuntime | None = None
 
     try:
-        composer = ComposerEngine(settings.music)
+        if settings.composition.mode == "autonomous":
+            composer = AutonomousComposerEngine(settings.music, settings.composition)
+        else:
+            composer = ComposerEngine(settings.music)
         audio = AudioEngine(settings)
         runtime = ApplicationRuntime(settings, monitor, composer, audio)
         runtime.run()
