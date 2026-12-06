@@ -394,8 +394,10 @@ class AppConfig:
     audio_backend: str = "pcm"
     audio_channels: int = 2
     audio_queue_blocks: int = 4
+    audio_prebuffer_blocks: int = 1
     audio_master_volume: float = 0.25
     audio_effects_enabled: bool = True
+    audio_diagnostics_enabled: bool = False
     sample_rate: int = 44100
     buffer_size: int = 512
     telemetry_interval_seconds: float = 1.0
@@ -439,6 +441,14 @@ class AppConfig:
         ):
             raise ConfigurationError("PC_MUSIC_AUDIO_QUEUE_BLOCKS deve estar entre 1 e 64.")
         if (
+            isinstance(self.audio_prebuffer_blocks, bool)
+            or not isinstance(self.audio_prebuffer_blocks, int)
+            or not 1 <= self.audio_prebuffer_blocks <= self.audio_queue_blocks
+        ):
+            raise ConfigurationError(
+                "PC_MUSIC_AUDIO_PREBUFFER_BLOCKS deve estar entre 1 e AUDIO_QUEUE_BLOCKS."
+            )
+        if (
             isinstance(self.audio_master_volume, bool)
             or not isinstance(self.audio_master_volume, (int, float))
             or not math.isfinite(self.audio_master_volume)
@@ -447,6 +457,8 @@ class AppConfig:
             raise ConfigurationError("PC_MUSIC_AUDIO_MASTER_VOLUME deve estar entre 0 e 0.5.")
         if not isinstance(self.audio_effects_enabled, bool):
             raise ConfigurationError("PC_MUSIC_AUDIO_EFFECTS_ENABLED precisa ser booleano.")
+        if not isinstance(self.audio_diagnostics_enabled, bool):
+            raise ConfigurationError("PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED precisa ser booleano.")
         if (
             isinstance(self.telemetry_interval_seconds, bool)
             or not isinstance(self.telemetry_interval_seconds, (int, float))
@@ -502,10 +514,15 @@ class AppConfig:
             )
             audio_channels = int(values.get("PC_MUSIC_AUDIO_CHANNELS", "2"))
             audio_queue_blocks = int(values.get("PC_MUSIC_AUDIO_QUEUE_BLOCKS", "4"))
+            audio_prebuffer_blocks = int(values.get("PC_MUSIC_AUDIO_PREBUFFER_BLOCKS", "1"))
             audio_master_volume = float(values.get("PC_MUSIC_AUDIO_MASTER_VOLUME", "0.25"))
             audio_effects_enabled = _parse_bool(
                 values.get("PC_MUSIC_AUDIO_EFFECTS_ENABLED", "true"),
                 "PC_MUSIC_AUDIO_EFFECTS_ENABLED",
+            )
+            audio_diagnostics_enabled = _parse_bool(
+                values.get("PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED", "false"),
+                "PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED",
             )
             telemetry_interval = float(values.get("PC_MUSIC_TELEMETRY_INTERVAL", "1.0"))
             bpm = int(values.get("PC_MUSIC_BPM", "80"))
@@ -675,8 +692,10 @@ class AppConfig:
             audio_backend=audio_backend,
             audio_channels=audio_channels,
             audio_queue_blocks=audio_queue_blocks,
+            audio_prebuffer_blocks=audio_prebuffer_blocks,
             audio_master_volume=audio_master_volume,
             audio_effects_enabled=audio_effects_enabled,
+            audio_diagnostics_enabled=audio_diagnostics_enabled,
             sample_rate=sample_rate,
             buffer_size=buffer_size,
             telemetry_interval_seconds=telemetry_interval,

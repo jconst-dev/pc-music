@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from hardware_pulse.config import AppConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
@@ -25,7 +27,7 @@ def create_app(
 ) -> Any:
     """Build the API explicitly so package imports do not require audio devices."""
     try:
-        from fastapi import FastAPI, HTTPException
+        from fastapi import FastAPI, HTTPException, Request
         from fastapi.responses import HTMLResponse
         from fastapi.staticfiles import StaticFiles
     except ImportError as exc:
@@ -78,6 +80,19 @@ def create_app(
             audio_diagnostics = getattr(app.state.engine, "get_diagnostics", None)
             if callable(audio_diagnostics):
                 result["audio"] = asdict(audio_diagnostics())
+            if settings.audio_diagnostics_enabled:
+                diagnostic_state = getattr(app.state.engine, "get_diagnostic_state", None)
+                if callable(diagnostic_state):
+                    result["audio_diagnostics"] = diagnostic_state()
+                event_diagnostics = getattr(active_composer, "audio_event_diagnostics", None)
+                if event_diagnostics is not None:
+                    result["musical_events"] = event_diagnostics.snapshot()
+                scheduler = getattr(active_composer, "audio_scheduler", None)
+                if scheduler is not None:
+                    result["scheduler"] = asdict(scheduler.snapshot())
+                sequencer = getattr(active_composer, "audio_sequencer", None)
+                if sequencer is not None:
+                    result["sequencer"] = asdict(sequencer.snapshot())
             if active_composer is not None:
                 get_composition_snapshot = getattr(active_composer, "get_state_snapshot", None)
                 if get_composition_snapshot is None:
@@ -105,6 +120,91 @@ def create_app(
                 status_code=503,
                 detail="Estado do sistema temporariamente indisponível.",
             ) from exc
+
+    if settings.audio_diagnostics_enabled:
+
+        def require_local_diagnostic_request(request: Request) -> None:
+            client_host = None if request.client is None else request.client.host
+            try:
+                client_is_loopback = ipaddress.ip_address(client_host).is_loopback
+            except (TypeError, ValueError):
+                client_is_loopback = client_host == "localhost"
+            if not client_is_loopback:
+                raise HTTPException(status_code=403, detail="Controle diagnóstico é local.")
+            origin = request.headers.get("origin")
+            if origin:
+                parsed = urlparse(origin)
+                host = parsed.hostname
+                try:
+                    origin_is_loopback = (
+                        host == "localhost" or ipaddress.ip_address(host).is_loopback
+                    )
+                except (TypeError, ValueError):
+                    origin_is_loopback = False
+                if (
+                    parsed.scheme not in {"http", "https"}
+                    or not origin_is_loopback
+                    or parsed.netloc.lower() != request.url.netloc.lower()
+                ):
+                    raise HTTPException(status_code=403, detail="Origem de controle inválida.")
+
+        @app.get("/api/audio/diagnostics")
+        async def get_audio_diagnostics(request: Request) -> dict[str, Any]:
+            require_local_diagnostic_request(request)
+            getter = getattr(app.state.engine, "get_diagnostic_state", None)
+            if not callable(getter):
+                raise HTTPException(
+                    status_code=503,
+                    detail="Backend não oferece diagnóstico de áudio.",
+                )
+            return getter()
+
+        @app.put("/api/audio/diagnostics/roles/{instrument}")
+        async def set_role_mute(instrument: str, request: Request) -> dict[str, Any]:
+            require_local_diagnostic_request(request)
+            body = await request.json()
+            muted = body.get("muted") if isinstance(body, dict) else None
+            setter = getattr(app.state.engine, "set_role_muted", None)
+            if not callable(setter):
+                raise HTTPException(status_code=503, detail="Backend não oferece mute por papel.")
+            if instrument not in {"keys", "pad", "bass", "lead", "drums"}:
+                raise HTTPException(status_code=404, detail="Papel musical desconhecido.")
+            if not isinstance(muted, bool):
+                raise HTTPException(status_code=422, detail="Informe muted como booleano.")
+            try:
+                setter(instrument, muted)
+            except Exception as exc:
+                logger.exception("Falha ao alterar mute diagnóstico de %s.", instrument)
+                raise HTTPException(
+                    status_code=503, detail="Não foi possível alterar o mute."
+                ) from exc
+            return {"instrument": instrument, "muted": muted}
+
+        @app.put("/api/audio/diagnostics/effects")
+        async def set_effect_selection(request: Request) -> dict[str, Any]:
+            require_local_diagnostic_request(request)
+            body = await request.json()
+            effects = body.get("effects") if isinstance(body, dict) else None
+            setter = getattr(app.state.engine, "set_effect_selection", None)
+            if not callable(setter):
+                raise HTTPException(
+                    status_code=503,
+                    detail="Backend não oferece seleção de efeitos.",
+                )
+            if not isinstance(effects, list) or any(not isinstance(name, str) for name in effects):
+                raise HTTPException(
+                    status_code=422, detail="effects precisa ser uma lista de nomes."
+                )
+            try:
+                setter(effects)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            except Exception as exc:
+                logger.exception("Falha ao alterar a cadeia DSP diagnóstica.")
+                raise HTTPException(
+                    status_code=503, detail="Não foi possível alterar os efeitos."
+                ) from exc
+            return {"effects": effects, "bypass": not effects}
 
     return app
 

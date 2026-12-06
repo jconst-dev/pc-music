@@ -153,6 +153,8 @@ def test_retrigger_closes_previous_same_channel_pitch_before_restarting() -> Non
     ]
     assert scheduler.active_notes[0].event_id == "second"
     assert scheduler.snapshot().note_offs == 1
+    assert scheduler.snapshot().same_pitch_retriggers == 1
+    assert scheduler.snapshot().active_notes == 1
     clock.advance(0.50)
     scheduler.dispatch_due()
     assert backend.calls[-1] == ("off", "keys", 60)

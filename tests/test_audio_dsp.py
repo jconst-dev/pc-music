@@ -88,3 +88,49 @@ def test_project_processor_changes_pcm_and_enforces_safe_peak() -> None:
     assert result.rms > 0
     assert np.isfinite(output).all()
     assert not np.array_equal(output, source)
+
+
+def test_stateful_effects_support_dry_bypass_and_individual_plugin_selection() -> None:
+    sample_rate = 44_100
+    source = sine(440, sample_rate, 2_048, amplitude=0.2)
+    effects = StatefulEffects(sample_rate)
+
+    dry = effects.process(
+        source,
+        AudioControls(effects_enabled=True, enabled_effects=()),
+    )
+    assert np.array_equal(dry, source)
+
+    lowpass = effects.process(
+        source,
+        AudioControls(
+            effects_enabled=True,
+            brightness=0.0,
+            enabled_effects=("lowpass",),
+        ),
+    )
+    assert lowpass.shape == source.shape
+    assert np.isfinite(lowpass).all()
+    assert not np.array_equal(lowpass, source)
+
+    bypass_transition = effects.process(
+        source,
+        AudioControls(effects_enabled=False, enabled_effects=()),
+    )
+    assert np.isfinite(bypass_transition).all()
+    assert np.array_equal(bypass_transition[:, -1], source[:, -1])
+
+    for effect in (
+        "compressor",
+        "distortion",
+        "bitcrusher",
+        "delay",
+        "reverb",
+        "limiter",
+    ):
+        output = effects.process(
+            source,
+            AudioControls(effects_enabled=True, enabled_effects=(effect,)),
+        )
+        assert output.shape == source.shape
+        assert np.isfinite(output).all()

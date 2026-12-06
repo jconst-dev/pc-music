@@ -2,6 +2,10 @@ const cpuHistory = [];
 let cpuCanvas;
 let cpuContext;
 let requestPending = false;
+let diagnosticControlsReady = false;
+
+const diagnosticRoles = ['keys', 'pad', 'bass', 'lead', 'drums'];
+const diagnosticEffects = ['compressor', 'lowpass', 'distortion', 'bitcrusher', 'delay', 'reverb', 'limiter'];
 
 function text(id, value) {
     const element = document.getElementById(id);
@@ -112,6 +116,120 @@ function updateUI(data) {
     updateMusic(data.music, data.musical_mapping);
     updateAdvancedTelemetry(snapshot);
     updateMusicalMapping(data.musical_mapping);
+    updateAudioDiagnostics(
+        data.audio_diagnostics, data.musical_events, data.scheduler, data.sequencer,
+    );
+}
+
+function initializeAudioDiagnosticControls() {
+    if (diagnosticControlsReady) return;
+    diagnosticControlsReady = true;
+    const roleContainer = document.getElementById('audio-role-controls');
+    for (const role of diagnosticRoles) {
+        const button = makeElement('button', 'diagnostic-role');
+        button.type = 'button';
+        button.dataset.instrument = role;
+        button.addEventListener('click', async () => {
+            const muted = button.getAttribute('aria-pressed') !== 'true';
+            await sendAudioDiagnostic(`/api/audio/diagnostics/roles/${role}`, { muted });
+        });
+        roleContainer.append(button);
+    }
+
+    const effectContainer = document.getElementById('audio-effect-controls');
+    for (const effect of diagnosticEffects) {
+        const label = makeElement('label', 'diagnostic-effect');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = effect;
+        checkbox.dataset.effect = effect;
+        label.append(checkbox, makeElement('span', '', effect));
+        effectContainer.append(label);
+    }
+    document.getElementById('audio-effects-apply').addEventListener('click', () => {
+        const selected = [...effectContainer.querySelectorAll('input:checked')]
+            .map((input) => input.dataset.effect);
+        return sendAudioDiagnostic('/api/audio/diagnostics/effects', { effects: selected });
+    });
+    document.getElementById('audio-effects-bypass').addEventListener('click', () => {
+        effectContainer.querySelectorAll('input').forEach((input) => { input.checked = false; });
+        return sendAudioDiagnostic('/api/audio/diagnostics/effects', { effects: [] });
+    });
+    document.getElementById('audio-effects-full').addEventListener('click', () => {
+        effectContainer.querySelectorAll('input').forEach((input) => { input.checked = true; });
+        return sendAudioDiagnostic('/api/audio/diagnostics/effects', { effects: diagnosticEffects });
+    });
+}
+
+async function sendAudioDiagnostic(path, body) {
+    const feedback = document.getElementById('audio-diagnostic-feedback');
+    feedback.textContent = 'Aplicando alteração…';
+    try {
+        const response = await fetch(path, {
+            method: 'PUT',
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        feedback.textContent = 'Alteração enviada ao worker de áudio.';
+        return await response.json();
+    } catch (error) {
+        feedback.textContent = `Falha ao aplicar diagnóstico: ${error.message}`;
+        return null;
+    }
+}
+
+function updateAudioDiagnostics(audio, events, scheduler, sequencer) {
+    const section = document.getElementById('audio-diagnostics');
+    if (!audio?.enabled) return;
+    section.hidden = false;
+    initializeAudioDiagnosticControls();
+    text('audio-diagnostic-status', 'modo local ativo');
+
+    const roles = audio.roles || {};
+    for (const role of diagnosticRoles) {
+        const state = roles[role] || {};
+        const button = document.querySelector(`[data-instrument="${role}"]`);
+        const program = state.midi_program || {};
+        const programLabel = program.available
+            ? ` · GM ${program.gm_program} ${program.gm_name || ''}${program.soundfont_preset ? ` · ${program.soundfont_preset}` : ''}`
+            : ' · programa não consultável';
+        button.textContent = `${state.muted ? 'Reativar' : 'Mutar'} ${role}${programLabel}`;
+        button.setAttribute('aria-pressed', String(Boolean(state.muted)));
+    }
+
+    const selected = new Set(audio.effects?.selected || []);
+    for (const input of document.querySelectorAll('#audio-effect-controls input')) {
+        input.checked = selected.has(input.dataset.effect);
+    }
+
+    const pcm = audio.pcm || {};
+    const timing = audio.render_timing || {};
+    const prebuffer = audio.prebuffer || {};
+    const commandQueue = audio.command_queue || {};
+    const rows = [
+        ['Pré-buffer na abertura', `${prebuffer.blocks_at_stream_start ?? 0}/${prebuffer.target_blocks ?? 0} blocos · ${Number(prebuffer.added_startup_latency_ms || 0).toFixed(2)} ms acrescentados`],
+        ['Espera na fila de comandos', `média ${Number(commandQueue.wait_mean_ms || 0).toFixed(3)} ms · p95 ${Number(commandQueue.wait_p95_ms || 0).toFixed(3)} ms · máximo ${Number(commandQueue.wait_max_ms || 0).toFixed(3)} ms`],
+        ['Atraso máximo até render', `${Number(timing.maximum_deadline_lateness_ms || 0).toFixed(2)} ms (${timing.maximum_deadline_lateness_frames || 0} frames)`],
+        ['PCM de entrada', `pico ${Number(pcm.input_peak || 0).toFixed(5)} · amostras int16 em full scale ${pcm.input_full_scale_samples || 0}`],
+        ['Após DSP, antes do ganho mestre', `pico ${Number(pcm.post_dsp_peak_before_master_gain || 0).toFixed(5)} · acima do teto ${pcm.post_dsp_over_safety_ceiling_samples || 0}`],
+        ['Saída e fronteiras PCM', `clipping final ${pcm.final_clipped_samples || 0} · saltos > 0,5 ${pcm.block_boundary_large_delta_count || 0} · gaps de sequência ${pcm.block_sequence_gaps || 0}`],
+    ];
+    if (scheduler) {
+        rows.push(['Notas e retriggers do scheduler', `on ${scheduler.note_ons} · off ${scheduler.note_offs} · mesmo pitch ${scheduler.same_pitch_retriggers} · notas ativas ${scheduler.active_notes} · note-offs residuais ${scheduler.stale_note_offs}`]);
+    }
+    if (sequencer) {
+        rows.push(['Precisão do sequenciador', `${sequencer.steps_scheduled} passos emitidos · ${sequencer.steps_skipped} passos pulados · próximo passo ${sequencer.next_step}`]);
+    }
+    if (events?.instruments) {
+        for (const role of diagnosticRoles) {
+            const stats = events.instruments[role];
+            if (!stats) continue;
+            rows.push([`Eventos ${role}`, `${stats.note_count} notas · ${stats.distinct_pitches} pitches · ${stats.consecutive_repeats} repetições consecutivas · maior sequência ${stats.maximum_identical_note_run} · sobreposições/retrigger ${stats.retrigger_overlap_count}`]);
+        }
+        rows.push(['Amostras de duração e velocidade', 'médias e distribuições completas estão em /api/stats → musical_events.instruments']);
+    }
+    renderRows('audio-diagnostic-summary', rows);
 }
 
 function updateCpu(index) {

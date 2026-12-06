@@ -20,6 +20,10 @@ class ProcessedBlock:
     rms: float
     clipped_samples: int
     non_finite_samples: int
+    input_peak: float = 0.0
+    input_full_scale_samples: int = 0
+    post_dsp_peak: float = 0.0
+    post_dsp_over_ceiling_samples: int = 0
 
 
 class PCMProcessor:
@@ -45,6 +49,8 @@ class PCMProcessor:
             raise ValueError("O sintetizador retornou quantidade de amostras incompatível.")
         if raw.dtype != np.dtype("int16"):
             raise ValueError("FluidSynth deve retornar PCM intercalado signed int16.")
+        input_peak = float(np.max(np.abs(raw.astype(np.int32))) / 32768.0)
+        input_full_scale_samples = int(np.count_nonzero(np.abs(raw.astype(np.int32)) >= 32767))
         audio = raw.astype(np.float32, copy=False).reshape(frames, 2).T / np.float32(32768.0)
 
         started = time.perf_counter()
@@ -52,6 +58,10 @@ class PCMProcessor:
         processed = np.asarray(processed, dtype=np.float32)
         if processed.shape != (2, frames):
             raise ValueError("A cadeia DSP alterou a forma do bloco PCM.")
+        post_dsp_peak = float(np.max(np.abs(processed)))
+        post_dsp_over_ceiling_samples = int(
+            np.count_nonzero(np.abs(processed) > self.safety_ceiling)
+        )
 
         target_gain = 0.0 if controls.muted else controls.master_volume
         ramp = np.linspace(
@@ -92,4 +102,8 @@ class PCMProcessor:
             rms=rms,
             clipped_samples=clipped,
             non_finite_samples=non_finite,
+            input_peak=input_peak,
+            input_full_scale_samples=input_full_scale_samples,
+            post_dsp_peak=post_dsp_peak,
+            post_dsp_over_ceiling_samples=post_dsp_over_ceiling_samples,
         )

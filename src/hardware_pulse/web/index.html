@@ -112,6 +112,24 @@
             <div class="stats-list" id="mapping-dimensions"></div>
             <div class="stats-list" id="mapping-rejections"></div>
         </section>
+
+        <section class="card advanced-card" id="audio-diagnostics" hidden>
+            <div class="card-header">
+                <h2>DIAGNÓSTICO DE ÁUDIO</h2>
+                <span class="badge" id="audio-diagnostic-status">modo desligado</span>
+            </div>
+            <p class="advanced-note">Controles locais para isolar os cinco papéis MIDI e comparar bypass, efeitos individuais e cadeia completa. Alterações são aplicadas durante a reprodução.</p>
+            <div class="diagnostic-roles" id="audio-role-controls"></div>
+            <h3>Seleção de efeitos DSP</h3>
+            <div class="diagnostic-effects" id="audio-effect-controls"></div>
+            <div class="diagnostic-actions">
+                <button type="button" id="audio-effects-apply">Aplicar seleção</button>
+                <button type="button" id="audio-effects-bypass">Todos desabilitados</button>
+                <button type="button" id="audio-effects-full">Cadeia completa</button>
+            </div>
+            <div class="stats-list" id="audio-diagnostic-summary"></div>
+            <p class="advanced-note" id="audio-diagnostic-feedback" aria-live="polite"></p>
+        </section>
     </main>
 
     <script src="/static/script.js"></script>

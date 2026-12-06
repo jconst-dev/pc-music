@@ -59,3 +59,13 @@ FluidSynth upstream publica releases e código sob LGPL-2.1-or-later ([downloads
 `/api/stats` inclui os diagnósticos do áudio quando o backend oferece esse contrato: backend/estado/dispositivo, taxa, bloco, frames produzidos/consumidos, ocupação, tempo teórico do bloco, ocupação nominal, latência reportada pelo dispositivo, síntese, DSP, callback, comandos até render, erros de quantização em frames, underrun/silêncio, overrun, amostras cortadas, pico, RMS, dimensões aceitas e estado do worker.
 
 O tempo teórico e a latência anunciada pelo PortAudio não são medições de ponta a ponta. Sem loopback físico, nenhum campo representa latência acústica ou qualidade auditiva. Python não oferece garantia hard real-time.
+
+## Complemento da Fase 8.1
+
+Com `PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED=true`, a API local registra estatísticas limitadas dos eventos efetivamente emitidos pelo sequenciador e habilita os controles de diagnóstico do dashboard. Os controles podem silenciar/reativar cada papel MIDI sem reiniciar FluidSynth e selecionar bypass, efeitos individuais ou a cadeia completa. As trocas de seleção DSP usam uma rampa linear de um bloco; plugins que saem/entram da seleção têm seu estado reiniciado. As rotas de alteração aceitam apenas cliente loopback e Origin de mesma origem, quando enviado. Com a opção desativada, as rotas de controle não existem.
+
+Os programas efetivos e nomes de preset são consultados por canal através de `channel_info` quando o binding fornece essa chamada. O canal drums não recebe seleção explícita no código; não se presume seu programa default. O diagnóstico ainda é do mix estéreo do FluidSynth, não de faixas independentes. Veja [o relatório Fase 8.1](audio-diagnostics-phase-8-1.md) para os passos de isolamento e limites da evidência Windows.
+
+O diagnóstico de PCM separa full-scale signed int16 na entrada, pico após DSP/pré-ganho, clipping final, saltos grandes entre blocos e gaps de sequência. Um salto maior que 0,5 é um indicador instrumental de descontinuidade, não prova de estalo audível. `maximum_render_deadline_lateness_frames` mede o prazo musical até o começo do próximo bloco gerado; o campo anterior `maximum_quantization_error_frames` permanece por compatibilidade e não mede só quantização.
+
+`PC_MUSIC_AUDIO_PREBUFFER_BLOCKS` define quantos blocos já presentes a inicialização exige antes de abrir o stream, de 1 até `PC_MUSIC_AUDIO_QUEUE_BLOCKS`. O producer espera o stream iniciar antes de produzir além desse pré-buffer. Aumentar um bloco acrescenta `buffer_size / sample_rate` segundos ao PCM inicial; a capacidade total da fila não muda. Não há ainda sessão Windows Fase 8.1 medindo estabilidade ou o custo de latência desta opção.

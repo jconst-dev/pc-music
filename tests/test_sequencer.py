@@ -58,6 +58,30 @@ def test_controlled_clock_produces_first_step_at_zero_and_tracks_counters() -> N
     scheduler.stop()
 
 
+def test_sequencer_observer_receives_real_emitted_events_and_composition_snapshot() -> None:
+    clock = ManualClock()
+    backend = RecordingBackend()
+    scheduler = MusicalScheduler(backend, 80, clock=clock)
+    scheduler.start(threaded=False)
+    composer = ComposerEngine(seed=9)
+    observed = []
+    sequencer = CompositionSequencer(
+        composer,
+        scheduler,
+        event_observer=lambda events, step, snapshot: observed.append((events, step, snapshot)),
+    )
+
+    sequencer.produce_due_step()
+    events, absolute_step, snapshot = observed[0]
+
+    assert absolute_step == 0
+    assert events
+    assert isinstance(events, tuple)
+    assert all(hasattr(event, "event_id") for event in events)
+    assert snapshot.steps_emitted == 1
+    scheduler.stop()
+
+
 def test_absolute_deadlines_do_not_accumulate_processing_delay_as_drift() -> None:
     clock = ManualClock()
     backend = RecordingBackend()

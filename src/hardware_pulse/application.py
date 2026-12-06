@@ -13,6 +13,7 @@ from hardware_pulse.config import AppConfig, ConfigurationError, MusicalMappingC
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
 from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.music.composition import AutonomousComposerEngine
+from hardware_pulse.music.event_diagnostics import MusicalEventDiagnostics
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
 from hardware_pulse.telemetry.musical_mapping import DIMENSIONS, MusicalTelemetryMapper
@@ -134,6 +135,11 @@ class ApplicationRuntime:
         self.monitor = monitor
         self.composer = composer
         self.audio = audio
+        self.event_diagnostics = (
+            MusicalEventDiagnostics() if config.audio_diagnostics_enabled else None
+        )
+        if self.event_diagnostics is not None:
+            setattr(self.composer, "audio_event_diagnostics", self.event_diagnostics)
         self.server_factory = server_factory
         self.scheduler_factory = scheduler_factory
         self.sequencer_factory = sequencer_factory
@@ -189,12 +195,19 @@ class ApplicationRuntime:
             self._start_api_server()
             self.scheduler = self.scheduler_factory(self.audio, self.composer.bpm)
             self.scheduler.start(threaded=True)
+            if self.event_diagnostics is not None:
+                setattr(self.composer, "audio_scheduler", self.scheduler)
 
+            sequencer_options: dict[str, Any] = {
+                "after_step": self._update_for_next_step,
+            }
+            if self.event_diagnostics is not None:
+                sequencer_options["event_observer"] = self._observe_musical_events
             self.sequencer = self.sequencer_factory(
-                self.composer,
-                self.scheduler,
-                after_step=self._update_for_next_step,
+                self.composer, self.scheduler, **sequencer_options
             )
+            if self.event_diagnostics is not None:
+                setattr(self.composer, "audio_sequencer", self.sequencer)
             self.sequencer.run(self.stop_event)
             if self.server_error is not None:
                 raise RuntimeError("O servidor da API encerrou com erro.") from self.server_error
@@ -288,6 +301,15 @@ class ApplicationRuntime:
         mapping_snapshot = self.mapping_engine.process(telemetry_snapshot, now_monotonic=now)
         self.composer.apply_mapping_snapshot(mapping_snapshot)
 
+    def _observe_musical_events(self, events, absolute_step: int, composition_snapshot) -> None:
+        if self.event_diagnostics is None:
+            return
+        get_mapping_snapshot = getattr(self.composer, "get_mapping_snapshot", None)
+        mapping_snapshot = get_mapping_snapshot() if callable(get_mapping_snapshot) else None
+        self.event_diagnostics.observe(
+            events, absolute_step, composition_snapshot, mapping_snapshot
+        )
+
     def _start_mapping_worker(self) -> None:
         if self.mapping_engine is None:
             return
@@ -376,7 +398,10 @@ def main(config: AppConfig | None = None) -> None:
         if settings.composition.mode == "autonomous":
             composer = AutonomousComposerEngine(settings.music, settings.composition)
         else:
-            composer = ComposerEngine(settings.music)
+            composer = ComposerEngine(
+                settings.music,
+                seed=settings.composition.seed if settings.audio_diagnostics_enabled else None,
+            )
         audio = AudioEngine(settings)
         runtime = ApplicationRuntime(settings, monitor, composer, audio)
         runtime.run()

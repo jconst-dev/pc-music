@@ -40,6 +40,10 @@ class SchedulerSnapshot:
     p95_dispatch_lateness_seconds: float
     dispatch_lateness_sample_count: int
     paused: bool
+    same_pitch_retriggers: int
+    stale_note_offs: int
+    duplicate_event_ids_rejected: int
+    forced_note_offs_on_shutdown: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +101,10 @@ class MusicalScheduler:
         self._max_dispatch_lateness = 0.0
         self._dispatch_lateness_samples: deque[float] = deque(maxlen=8192)
         self._dispatch_lateness_sample_count = 0
+        self._same_pitch_retriggers = 0
+        self._stale_note_offs = 0
+        self._duplicate_event_ids_rejected = 0
+        self._forced_note_offs_on_shutdown = 0
         self._paused = False
         self._paused_at: float | None = None
 
@@ -143,6 +151,10 @@ class MusicalScheduler:
                 p95_dispatch_lateness_seconds=(samples[p95_index] if samples else 0.0),
                 dispatch_lateness_sample_count=self._dispatch_lateness_sample_count,
                 paused=self._paused,
+                same_pitch_retriggers=self._same_pitch_retriggers,
+                stale_note_offs=self._stale_note_offs,
+                duplicate_event_ids_rejected=self._duplicate_event_ids_rejected,
+                forced_note_offs_on_shutdown=self._forced_note_offs_on_shutdown,
             )
 
     def start(self, *, threaded: bool = True) -> None:
@@ -259,6 +271,7 @@ class MusicalScheduler:
                 event_id in self._known_ids or event_id in self._cancelled_ids
                 for event_id in batch_ids
             ):
+                self._duplicate_event_ids_rejected += 1
                 raise ValueError("event_id precisa ser único durante a reprodução.")
             if len(self._queue) + 2 * len(materialized) > self.max_pending_items:
                 raise OverflowError("A fila do scheduler atingiu o limite de eventos pendentes.")
@@ -395,6 +408,7 @@ class MusicalScheduler:
                     key = (event.channel, event.pitch)
                     previous = self._active_notes.get(key)
                     if previous is not None:
+                        self._same_pitch_retriggers += 1
                         stop_at = getattr(self.backend, "stop_note_at", None)
                         if callable(stop_at):
                             stop_at(previous.instrument, previous.pitch, deadline, now)
@@ -426,6 +440,8 @@ class MusicalScheduler:
                         self.backend.stop_note(event.instrument, event.pitch)
                     self._active_notes.pop(key, None)
                     self._note_offs += 1
+                else:
+                    self._stale_note_offs += 1
                 self._known_ids.discard(event.event_id)
                 self._cancelled_ids.discard(event.event_id)
             except Exception as exc:
@@ -465,6 +481,7 @@ class MusicalScheduler:
             try:
                 self.backend.stop_note(event.instrument, event.pitch)
                 self._note_offs += 1
+                self._forced_note_offs_on_shutdown += 1
             except Exception:
                 logger.exception("Não foi possível liberar uma nota MIDI durante o shutdown.")
         self._active_notes.clear()
