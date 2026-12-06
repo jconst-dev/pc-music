@@ -10,7 +10,9 @@ TelemetrySampler → snapshot real → MusicalTelemetryMapper
                  → MappingSnapshot → ComposerEngine / /api/stats / dashboard
 ```
 
-O runtime executa o mapeador em `hardware-pulse-musical-mapping`, separado dos workers de coleta, da API e do scheduler MIDI. O sequenciador apenas lê o último `MappingSnapshot` pronto e aplica `energy`/`tension` depois de agendar o passo atual. Não há extração de estatísticas em note-on. No caminho normal da aplicação não existe um segundo cálculo de tensão: a composição recebe as duas dimensões publicadas pelo mapeador. O método antigo `update_composition_state(TelemetrySnapshot)` permanece para compatibilidade com consumidores anteriores e é usado como fallback quando `PC_MUSIC_MAPPING_ENABLED=false` ou quando um compositor externo não implementa a interface nova.
+O runtime executa o mapeador em `hardware-pulse-musical-mapping`, separado dos workers de coleta, da API e do scheduler MIDI. No modo legado, o sequenciador lê o último `MappingSnapshot` pronto e aplica `energy`/`tension` depois de agendar o passo atual. No modo autônomo, esse worker entrega as dimensões elegíveis ao compositor; o sequenciador não revalida telemetria nem planeja frases. Em ambos os casos não há extração de estatísticas em note-on. O método antigo `update_composition_state(TelemetrySnapshot)` permanece para compatibilidade; o compositor autônomo o ignora e usa política neutra quando o mapeador está desativado ou indisponível.
+
+`MappingSnapshot.consumed_by_composer` é configurado conforme a seleção explícita do motor: `energy`/`tension` para o legado e as 12 dimensões declaradas para o autônomo. Isso informa quais dimensões o motor pode consumir, não afirma que cada valor esteja elegível em todo snapshot. O snapshot musical do compositor registra separadamente `dimensions_used`, fontes e razões de fallback daquele plano.
 
 O mapeamento é determinístico e declarativo. Não usa ML, LLM, serviço remoto, aleatoriedade, áudio ou telemetria simulada. As regras são hipóteses artísticas configuráveis; não afirmam que uso de hardware tenha significado musical universal.
 
@@ -125,7 +127,7 @@ Todas as variáveis são lidas por `AppConfig.from_env`; os valores também pode
 
 `GET /api/stats` preserva `initialized`, `telemetry`, `music` e os campos existentes. Acrescenta `musical_mapping` com `MappingSnapshot`, dimensões, features por horizonte, sinais normalizados, ceiling adaptativo, timestamps/janelas, contribuições, rejeições, duplicatas, aceites totais/por atualização e degradação. `MetricFeature.unit` identifica o valor bruto da fonte; `signal_unit` identifica o sinal derivado (por exemplo, contador em bytes convertido para bytes/s). `NormalizedSignal.input_unit` é a unidade física/derivada de entrada e `unit` é sempre `normalized_0_to_1`; contribuições declaram unidade de entrada e de saída normalizada. As rejeições de série são limitadas a 512 itens por snapshot. Métricas sem regra declarada são inelegíveis; razões explícitas aparecem para feedback do processo/perf, inventário, interfaces componentes e incompatibilidades de candidatas. A rota só serializa snapshots: não coleta nem mapeia durante a requisição.
 
-O dashboard distingue as métricas medidas na seção de telemetria, sinais derivados e dimensões musicais; identifica status/confiança/fonte/janela e informa se cada dimensão é aplicada ao compositor ou permanece diagnóstica. Nenhum valor decorativo representa atividade física.
+O dashboard distingue as métricas medidas na seção de telemetria, sinais derivados e dimensões musicais; identifica status/confiança/fonte/janela e informa se cada dimensão está habilitada para o motor selecionado. Elegibilidade efetiva no plano aparece no snapshot musical. Nenhum valor decorativo representa atividade física.
 
 ```bash
 ./.venv/bin/python -m hardware_pulse.diagnostics --duration 5

@@ -1,10 +1,10 @@
-# Eventos e scheduler musical
+# Eventos, scheduler musical e compositor autônomo
 
 ## Unidade e contadores
 
 O relógio musical usa beats de semínima. O compositor mantém subdivisão fixa de 4 passos por beat e compasso 4/4 (16 passos por compasso). Cada progressão atual possui quatro acordes, um por compasso; um ciclo de progressão corresponde a quatro compassos.
 
-Os campos do snapshot do compositor têm estes significados:
+No modo legado, os campos do snapshot do compositor têm estes significados:
 
 | Campo | Semântica |
 |---|---|
@@ -22,6 +22,8 @@ O primeiro estado já é válido: progressão 0, acorde Cmaj9, índice de acorde
 ## Modelo dos eventos
 
 `MusicalEvent` é imutável e representa uma nota com `event_id`, instrumento, `pitch` MIDI, `velocity`, `start_beat` e `duration_beats`. `end_beat` é calculado como início + duração. Os canais são fixos e explícitos: teclas 0, pad 1, baixo 2, lead 3 e percussão 9. Pitch aceita inteiros 0–127; velocity aceita 1–127; o beat inicial deve ser finito e não negativo; duração deve ser finita, maior que zero e limitada a 64 beats. Bool, texto, IDs vazios, instrumentos desconhecidos e valores fora dos limites são rejeitados.
+
+O modo autônomo conserva esses mesmos campos, instrumentos e canais. Seu snapshot próprio inclui tonalidade, objetivo, motivo, memória limitada, dimensões/fontes, contagens de busca e passos pulados. Ele não mantém uma segunda representação de evento.
 
 Cada papel do compositor fornece duração: teclas sustentadas por 3,70 beats, pads 4,0, baixo 1,75, bumbo/caixa 0,20, chimbal 0,08, notas curtas de teclado 0,50 e leads com 0,12/0,25/0,50 conforme o evento. As pequenas diferenças de início das notas de teclado e lead permanecem expressas em frações de beat.
 
@@ -41,11 +43,13 @@ O scheduler pode ser pausado e retomado. A pausa congela o beat, envia note-off 
 
 ## Entrada do mapeador e compositor
 
-Desde a Fase 5, `ApplicationRuntime` mantém um worker de `MusicalTelemetryMapper` que lê snapshots publicados no intervalo configurado. Ele executa elegibilidade, features, normalização e suavização fora do scheduler. A saída `MappingSnapshot` é imutável. `CompositionSequencer.after_step` apenas lê esse último snapshot pronto e aplica `energy`/`tension`; não varre as métricas, não deriva contadores e não calcula estatísticas no caminho de note-on.
+Desde a Fase 5, `ApplicationRuntime` mantém um worker de `MusicalTelemetryMapper` que lê snapshots publicados no intervalo configurado. Ele executa elegibilidade, features, normalização e suavização fora do scheduler. A saída `MappingSnapshot` é imutável. No modo legado, `CompositionSequencer.after_step` lê esse último snapshot pronto e aplica `energy`/`tension`; no autônomo, o worker do mapeador entrega snapshots ao compositor fora do sequenciador, e só um worker do compositor faz planejamento limitado. O caminho de passo retira eventos preparados e atualiza os controles de áudio existentes. Nenhum modo deriva contadores ou calcula estatísticas no caminho de note-on.
 
 O mapeador aceita somente amostras novas e `AVAILABLE` compatíveis. `WARMING_UP`, ausências e amostras stale não viram zero. Pesos são renormalizados sobre grupos presentes; sem uma dimensão válida, o estado aplicado é preservado, marcado como telemetria indisponível/stale e não anunciado como leitura nova. PSI mantém janela de 10 s; rates publicados não são divididos novamente; counters usam baseline/reset monotônico. `perf.thread.*`, métricas do processo do próprio programa, inventário e interface loopback padrão ficam fora das regras. A matriz completa está em [musical-mapping.md](musical-mapping.md) e as fórmulas em [signal-processing.md](signal-processing.md).
 
 O `ComposerEngine.update_composition_state(TelemetrySnapshot)` permanece como método legado para consumidores e fallback configurável. No runtime padrão, `ComposerEngine.apply_mapping_snapshot` recebe as dimensões da Fase 5. O compositor e endpoint `/api/stats` leem snapshots já publicados e nenhum inicia coleta; passos HTTP/musicais não definem a frequência de amostragem. Veja o contrato detalhado em [telemetry.md](telemetry.md).
+
+O compositor autônomo inicia com frases planejadas antes do scheduler, mantém um buffer de 2–3 frases e responde a mudanças persistentes em fronteiras musicais. `get_next_step()` só remove eventos prontos para o passo. Se o worker perder a janela, o intervalo fica em silêncio intencional. Fila, busca de candidatos, memória e voicings possuem limites; shutdown cancela e aguarda o worker. A configuração e detalhes do plano estão em [autonomous-composer.md](autonomous-composer.md).
 
 Este é um scheduler Python de melhor esforço, não hard real-time. O snapshot do scheduler guarda uma janela limitada de até 8192 amostras de atraso de note-on e informa máximo, p95 e número acumulado de amostras. Esses valores descrevem despacho do scheduler no host e não latência ou jitter do dispositivo de áudio.
 

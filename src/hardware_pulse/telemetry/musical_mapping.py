@@ -838,8 +838,17 @@ class MusicalTelemetryMapper:
         config: MusicalMappingConfig | None = None,
         *,
         clock=time.monotonic,
+        composer_dimensions: frozenset[str] | None = None,
     ) -> None:
         self.config = config or MusicalMappingConfig()
+        selected_dimensions = (
+            type(self).composer_dimensions if composer_dimensions is None else composer_dimensions
+        )
+        if not isinstance(selected_dimensions, frozenset) or not selected_dimensions <= frozenset(
+            DIMENSIONS
+        ):
+            raise ValueError("composer_dimensions deve conter dimensões musicais conhecidas.")
+        self.composer_dimensions = selected_dimensions
         valid_overrides = {
             f"{dimension}:{rule.metric_name}"
             for rule in DEFAULT_RULES
@@ -895,6 +904,13 @@ class MusicalTelemetryMapper:
         self._dimensions_reused_total = 0
         self._latest: MappingSnapshot | None = None
         self._ever_had_dimension: set[str] = set()
+
+    def configure_composer_dimensions(self, dimensions: frozenset[str]) -> None:
+        """Identify which dimensions the selected composer is configured to consume."""
+        if not isinstance(dimensions, frozenset) or not dimensions <= frozenset(DIMENSIONS):
+            raise ValueError("composer_dimensions deve conter dimensões musicais conhecidas.")
+        with self._lock:
+            self.composer_dimensions = dimensions
 
     def get_snapshot(self) -> MappingSnapshot | None:
         with self._lock:

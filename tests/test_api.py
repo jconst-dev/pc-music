@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from hardware_pulse.api.server import create_app
 from hardware_pulse.config import AppConfig
 from hardware_pulse.music.composer_engine import ComposerEngine, CompositionSnapshot
+from hardware_pulse.music.composition import AutonomousComposerEngine
 from hardware_pulse.telemetry.collectors.system import detect_environment
 from hardware_pulse.telemetry.models import TelemetrySnapshot
 from hardware_pulse.telemetry.musical_mapping import MusicalTelemetryMapper
@@ -76,6 +77,22 @@ def test_api_includes_initial_coherent_composition_snapshot() -> None:
     assert result["music"]["bpm"] == 80
     assert result["initialized"] is True
     assert result["telemetry"]["metrics"] == []
+
+
+def test_api_serializes_autonomous_composition_snapshot_for_dashboard() -> None:
+    composer = AutonomousComposerEngine()
+    app = create_app(composer=composer, monitor=StubMonitor(), config=AppConfig())
+
+    result = asyncio.run(stats_endpoint(app)())
+
+    assert result["music"]["mode"] == "autonomous"
+    assert result["music"]["key"] == "C major"
+    assert result["music"]["dimensions_used"] == ()
+    assert result["music"]["fallback_reasons"]
+    assert result["music"]["motif_transformations"] == ()
+    assert result["music"]["recent_evaluations"] == ()
+    assert result["music"]["memory"]["recent_event_count"] == 0
+    assert result["music"]["memory"]["recent_lead_pitches"] == ()
 
 
 def test_api_exposes_the_last_musical_mapping_snapshot_without_recomputing_it() -> None:
@@ -232,3 +249,5 @@ def test_dashboard_uses_safe_dom_apis_for_environment_strings() -> None:
     assert "innerHTML" not in script
     assert "textContent" in script
     assert "replaceChildren" in script
+    assert "music.mode === 'autonomous'" in script
+    assert "dimensions_used" in script

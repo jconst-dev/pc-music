@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from hardware_pulse.application import ApplicationRuntime
-from hardware_pulse.config import AppConfig
+from hardware_pulse.config import AppConfig, CompositionConfig, MusicalMappingConfig
 from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.telemetry.collectors.system import detect_environment
 from hardware_pulse.telemetry.models import TelemetrySnapshot
@@ -15,11 +15,13 @@ class StubMonitor:
     def __init__(self) -> None:
         self.started = 0
         self.shutdowns = 0
+        self.snapshot_calls = 0
 
     def start(self) -> None:
         self.started += 1
 
     def get_snapshot(self) -> TelemetrySnapshot:
+        self.snapshot_calls += 1
         now = time.monotonic()
         return TelemetrySnapshot(
             0,
@@ -159,3 +161,95 @@ def test_api_server_failure_stops_music_and_releases_components() -> None:
     assert audio.shutdowns == 1
     assert runtime.scheduler is None
     assert runtime.server_thread is not None and not runtime.server_thread.is_alive()
+
+
+def test_autonomous_mapping_updates_happen_off_the_sequencer_step_path() -> None:
+    class MappingAwareComposer:
+        bpm = 80
+        tension = 50.0
+        state = "COMPOSING"
+
+        def __init__(self) -> None:
+            self.applied = []
+            self.raw_updates = 0
+
+        def apply_mapping_snapshot(self, snapshot) -> None:
+            self.applied.append(snapshot)
+
+        def update_composition_state(self, snapshot) -> None:
+            self.raw_updates += 1
+
+    class MappingEngine:
+        def __init__(self) -> None:
+            self.snapshot = object()
+
+        def configure_composer_dimensions(self, _dimensions) -> None:
+            pass
+
+        def process(self, _telemetry, *, now_monotonic):
+            return self.snapshot
+
+        def get_snapshot(self):
+            return self.snapshot
+
+    class OnePassStop:
+        def __init__(self) -> None:
+            self.wait_count = 0
+
+        def wait(self, _timeout: float) -> bool:
+            self.wait_count += 1
+            return self.wait_count > 1
+
+    composer = MappingAwareComposer()
+    mapping_engine = MappingEngine()
+    audio = StubAudio()
+    runtime = ApplicationRuntime(
+        AppConfig(composition=CompositionConfig(mode="autonomous")),
+        StubMonitor(),
+        composer,
+        audio,
+        mapping_engine=mapping_engine,
+    )
+
+    runtime._update_for_next_step()
+    assert composer.applied == []
+    assert composer.raw_updates == 0
+
+    runtime.stop_event = OnePassStop()
+    runtime._run_mapping_worker()
+    assert composer.applied == [mapping_engine.snapshot]
+    assert composer.raw_updates == 0
+
+
+def test_autonomous_mode_does_not_pass_raw_telemetry_when_mapping_is_disabled() -> None:
+    class RawTelemetryRejectingComposer:
+        bpm = 80
+        tension = 50.0
+        state = "COMPOSING"
+
+        def __init__(self) -> None:
+            self.raw_updates = 0
+
+        def apply_mapping_snapshot(self, _snapshot) -> None:
+            pass
+
+        def update_composition_state(self, _snapshot) -> None:
+            self.raw_updates += 1
+
+    monitor = StubMonitor()
+    composer = RawTelemetryRejectingComposer()
+    runtime = ApplicationRuntime(
+        AppConfig(
+            composition=CompositionConfig(mode="autonomous"),
+            musical_mapping=MusicalMappingConfig(enabled=False),
+        ),
+        monitor,
+        composer,
+        StubAudio(),
+    )
+
+    runtime._refresh_mapping_once()
+    runtime._update_for_next_step()
+
+    assert monitor.snapshot_calls == 0
+    assert composer.raw_updates == 0
