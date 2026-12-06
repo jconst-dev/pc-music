@@ -41,3 +41,24 @@ class AudioBackend(Protocol):
     def all_notes_off(self) -> None: ...
 
     def shutdown(self) -> None: ...
+
+
+class TimedAudioBackend(AudioBackend, Protocol):
+    """Optional scheduler-aware calls for backends that report render timing."""
+
+    def play_note_at(
+        self,
+        inst_name: str,
+        note: int,
+        velocity: int,
+        deadline_monotonic: float,
+        dispatched_at_monotonic: float,
+    ) -> None: ...
+
+    def stop_note_at(
+        self,
+        inst_name: str,
+        note: int,
+        deadline_monotonic: float,
+        dispatched_at_monotonic: float,
+    ) -> None: ...

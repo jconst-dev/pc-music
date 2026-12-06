@@ -86,6 +86,29 @@ def test_note_on_and_note_off_are_scheduled_from_beats() -> None:
     scheduler.stop()
 
 
+def test_scheduler_passes_monotonic_deadlines_to_pcm_capable_backend() -> None:
+    class TimedBackend(RecordingBackend):
+        def play_note_at(self, instrument, pitch, velocity, deadline, dispatched_at):
+            self.calls.append(("on_at", instrument, pitch, velocity, deadline, dispatched_at))
+
+        def stop_note_at(self, instrument, pitch, deadline, dispatched_at):
+            self.calls.append(("off_at", instrument, pitch, deadline, dispatched_at))
+
+    clock = ManualClock()
+    backend = TimedBackend()
+    scheduler = MusicalScheduler(backend, 120, clock=clock)
+    scheduler.start(threaded=False)
+    scheduler.schedule(make_event("timed", start=0.5, duration=0.25))
+
+    clock.advance(0.25)
+    scheduler.dispatch_due()
+    assert backend.calls == [("on_at", "keys", 60, 100, 100.25, 100.25)]
+    clock.advance(0.125)
+    scheduler.dispatch_due()
+    assert backend.calls[-1] == ("off_at", "keys", 60, 100.375, 100.375)
+    scheduler.stop()
+
+
 def test_simultaneous_events_share_a_deadline_and_are_all_dispatched() -> None:
     clock, backend, scheduler = create_scheduler()
     scheduler.schedule_many(

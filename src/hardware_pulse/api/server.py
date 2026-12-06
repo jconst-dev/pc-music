@@ -75,6 +75,9 @@ def create_app(
                 "initialized": snapshot.snapshot_id > 0,
                 "telemetry": snapshot.to_dict(now_monotonic),
             }
+            audio_diagnostics = getattr(app.state.engine, "get_diagnostics", None)
+            if callable(audio_diagnostics):
+                result["audio"] = asdict(audio_diagnostics())
             if active_composer is not None:
                 get_composition_snapshot = getattr(active_composer, "get_state_snapshot", None)
                 if get_composition_snapshot is None:

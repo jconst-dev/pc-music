@@ -395,13 +395,21 @@ class MusicalScheduler:
                     key = (event.channel, event.pitch)
                     previous = self._active_notes.get(key)
                     if previous is not None:
-                        self.backend.stop_note(previous.instrument, previous.pitch)
+                        stop_at = getattr(self.backend, "stop_note_at", None)
+                        if callable(stop_at):
+                            stop_at(previous.instrument, previous.pitch, deadline, now)
+                        else:
+                            self.backend.stop_note(previous.instrument, previous.pitch)
                         self._active_notes.pop(key, None)
                         self._known_ids.discard(previous.event_id)
                         self._cancelled_ids.add(previous.event_id)
                         self._note_offs += 1
 
-                    self.backend.play_note(event.instrument, event.pitch, event.velocity)
+                    play_at = getattr(self.backend, "play_note_at", None)
+                    if callable(play_at):
+                        play_at(event.instrument, event.pitch, event.velocity, deadline, now)
+                    else:
+                        self.backend.play_note(event.instrument, event.pitch, event.velocity)
                     self._active_notes[key] = event
                     self._note_ons += 1
                     self._push(_QueueItem("off", event, event.end_beat))
@@ -411,7 +419,11 @@ class MusicalScheduler:
                 key = (event.channel, event.pitch)
                 active = self._active_notes.get(key)
                 if active is not None and active.event_id == event.event_id:
-                    self.backend.stop_note(event.instrument, event.pitch)
+                    stop_at = getattr(self.backend, "stop_note_at", None)
+                    if callable(stop_at):
+                        stop_at(event.instrument, event.pitch, deadline, now)
+                    else:
+                        self.backend.stop_note(event.instrument, event.pitch)
                     self._active_notes.pop(key, None)
                     self._note_offs += 1
                 self._known_ids.discard(event.event_id)
