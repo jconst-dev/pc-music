@@ -394,4 +394,93 @@ Após os últimos ajustes, a suíte completa isolada `./.venv/bin/pytest -q` pas
 | Comparação real idle/atividade e benchmarks | **Parcialmente atendido** | 30 min comparativos headless e observação real durante a suíte local; não houve carga externa controlada, reprodução de áudio ou validação no Windows host. Overhead e dois note-ons tardios continuam mensuráveis. |
 | Windows/PDH/ETW, GPU/fabricante, sensores, energia e rede do host | **Pendente por plataforma** | Não expostos/validados neste WSL2; sem valor substituto. |
 
-**Conclusão de escopo:** a Fase 5 implementa o motor configurável e sua integração mínima com Energy/Tension, com resultados reais disponíveis no guest. O custo medido no scheduler permanece registrado como risco; nenhuma decisão musical perceptiva foi validada. A Fase 6 não foi iniciada. A implementação funcional da Fase 5 será registrada em commit separado no branch `feat/telemetry-mapping`; a otimização da Fase 5.1 será desenvolvida em branch próprio e permanecerá sem commit até aprovação. Os arquivos históricos não rastreados `HARDWARE_PULSE_DEVELOPMENT_PLAN.md` e `docs/baseline-validation.md` foram preservados e não serão incluídos automaticamente.
+**Conclusão de escopo:** a Fase 5 implementa o motor configurável e sua integração mínima com Energy/Tension, com resultados reais disponíveis no guest. O custo medido no scheduler permanece registrado como risco; nenhuma decisão musical perceptiva foi validada. A Fase 6 não foi iniciada. O estado atual do commit e da branch, após autorização e registro da Fase 5, consta na seção de Git da Fase 5.1 abaixo. Os arquivos históricos não rastreados `HARDWARE_PULSE_DEVELOPMENT_PLAN.md` e `docs/baseline-validation.md` foram preservados e não serão incluídos automaticamente.
+
+## Fase 5.1 — otimização do mapeador
+
+### Perfil antes/depois
+
+Os perfis instrumentados usam `cProfile` em execuções headless com TelemetrySampler real, sem compositor, sink de áudio ou bibliotecas de áudio. A carga externa não foi controlada; cProfile também distorce durações. Os dados abaixo servem para localizar trabalho e não substituem o benchmark integrado.
+
+| Função | Fase 5: chamadas / tempo cumulativo | Fase 5.1: chamadas / tempo cumulativo | Observação |
+|---|---:|---:|---|
+| `MusicalTelemetryMapper.process()` | 110 / 2,501 s | 129 / 2,570 s | 22,733 / 19,926 ms por chamada perfilada; sessões diferem em mix de amostras e duração |
+| `_feature()` | 6.885 / 2,388 s | 4.947 / 1,767 s | A chamada inteira fica abaixo de `process()` e não equivale a uma regra |
+| `_calculate_horizon()` | 27.322 / 2,075 s | 10.151 / 0,715 s | Aproximadamente 3,97 para 2,05 cálculos por feature no conjunto perfilado |
+| `_percentile_sorted()` | 109.288 / 0,112 s | 40.604 / 0,043 s | Aproximadamente 15,88 para 8,21 chamadas por feature |
+| `_normalize()` | 6.885 / 0,065 s | 4.947 / 0,063 s | Confirma que a normalização não era o gargalo que valia otimizar primeiro |
+| `MappingSnapshot.to_dict()` | 1 / 0,001 s | 1 / 0,001 s | Uma serialização final do diagnóstico; permanece fora do caminho do worker |
+
+Um perfil anterior separado mediu `process()` em média de 10,85 ms e p95 de 14,32 ms em uma sessão diagnóstica curta com reader concorrente. A espera por snapshot teve média de 0,185 ms e p95 de 0,243 ms; o lock do mapeador foi mantido por média de 7,13 ms e p95 de 13,98 ms. Essas medidas são anteriores à Fase 5.1. Os novos caches evitam trabalho de agregação e varreduras repetidas, mas `process()` ainda mantém o mesmo lock durante a atualização inteira; leitores podem esperar esse período. O perfil posterior e a contenção observada estão documentados em [mapping-performance.md](mapping-performance.md).
+
+### Verificações e teste de equivalência
+
+A suíte completa após as alterações passou com **189 passed, 1 skipped, 1 warning**. O skip continua sendo o teste de socket local bloqueado pelo sandbox (`Operation not permitted`); o warning continua sendo a depreciação transitiva do OpenTelemetry. Os testes adicionados com fixtures exclusivamente de teste comparam os resultados estatísticos exatos da fórmula da Fase 5 em timestamps irregulares e cobrem cache por frequência, janelas coincidentes, duplicatas, proveniência, recomputação parcial das dimensões, reset de counter, mudança de escopo/dispositivo, expiração e limpeza de cache.
+
+`ruff check .` passou. Os quatro arquivos Python alterados passaram `ruff format --check`. A verificação de formatação de todo o repositório ainda reporta seis arquivos não formatados, todos fora das alterações desta fase; não foram formatados para evitar diff alheio. `git diff --check` passou. `uv` não foi encontrado no `PATH`, então `uv lock --check` não foi executado; nenhum binário temporário de origem não verificada foi iniciado.
+
+### Sessão integrada prolongada
+
+Sessão C realizada por **1.800,104 s** em Ubuntu 24.04.3 / WSL2 x86-64, usando snapshots reais dos coletores, `MusicalTelemetryMapper`, compositor, sequenciador, scheduler e sink sem áudio. Perf ficou desabilitado. A CPU de sistema e processo foi amostrada por segundo; CPU de processo representa percentual de um núcleo lógico. O RSS foi amostrado por segundo; o histórico do scheduler usa uma janela limitada de até 8.192 atrasos para p95.
+
+#### Comparação A/B/C
+
+| Medida | A: sampler + scheduler, sem mapeador | B: mapeador original Fase 5 | C: mapeador otimizado Fase 5.1 |
+|---|---:|---:|---:|
+| Duração | 900,103 s | 900,103 s | 1.800,104 s |
+| CPU do sistema média / p95 / máximo | 1,311% / 7,1% / 38,5% | 2,164% / 8,8% / 32,2% | 1,754% / 5,1% / 12,1% |
+| CPU do processo média / p95 / máximo | 4,056% / 5,0% / 176,7% | 14,957% / 19,0% / 26,0% | 8,549% / 11,0% / 19,0% |
+| Tempo do mapeador média / p95 / máximo | — | 29,018 / 38,910 / 117,870 ms | 11,014 / 22,721 / 89,644 ms |
+| Frequência efetiva do worker de mapeamento | — | 3,573 Hz | 3,816 Hz |
+| Atraso p95 / máximo do scheduler | 1,163 / 28,110 ms | 5,347 / 73,019 ms | 3,211 / 83,457 ms |
+| Passos programados / pulados | 4.801 / 0 | 4.801 / 0 | 9.601 / 0 |
+| Note-ons descartados por atraso | 0 | 2 | 4 |
+
+A e B são as sessões históricas de 15 minutos documentadas acima; C durou 30 minutos. A ordem e a carga externa não foram controladas, então a diferença não comprova causalidade. A média e o p95 de C melhoraram em relação à observação B, mas continuam acima das metas iniciais. O scheduler também teve p95 maior que B, quatro note-ons tardios e nenhum passo pulado.
+
+#### CPU, memória, cache e ciclo de vida da sessão C
+
+| Medida C | Resultado |
+|---|---:|
+| RSS inicial / meio / máximo / final | 20.574.208 / 44.691.456 / 44.953.600 / 44.953.600 bytes |
+| Threads inicial / máximo / após shutdown | 15 / 15 / 1 processo |
+| Workers próprios restantes após shutdown | 0 |
+| Séries / pontos de histórico máximos do mapeador | 64 / 44.451 |
+| Entradas máximas no cache de features | 64 |
+| Features recalculadas / reutilizadas | 265.766 / 173.758 |
+| Horizontes recalculados / reutilizados | 550.618 / 1.193.740 |
+| Dimensões agregadas recalculadas / reutilizadas | 49.321 / 33.107 |
+| Amostras aceitas / duplicatas | 265.766 / 173.760 |
+| Amostras rejeitadas acumuladas | 439.831 |
+| Idade máxima de feature / horizonte longo | 2,013 s no snapshot final / 5,934 s observados |
+| Falhas de mapeamento / falhas de coletores / deadlines perdidos | 0 / 0 / 0 |
+| Note-ons / note-offs do sink headless | 16.762 / 16.762 |
+| Notas ativas após shutdown e all-notes-off | 0 |
+
+O RSS cresceu cerca de 24,38 MB entre a amostra inicial e o máximo; a amostra de meio já estava a 0,25 MB do máximo, e final e máximo coincidiram. Isso é compatível com aquecimento e alocações limitadas nesta sessão; não prova comportamento de memória em todas as durações ou plataformas. Os 44.451 pontos ficaram abaixo do limite teórico combinado de 64 séries × 2.048 pontos. Cache de horizonte continua condicionado à chegada de amostra válida; a idade máxima observada superou o intervalo nominal em fontes de atualização mais lenta.
+
+Frequência média de atualização por série, calculada das features reais observadas: imediato **2,307 Hz** (intervalo médio 0,433 s), curto **1,434 Hz** (0,697 s), médio **0,873 Hz** (1,145 s) e longo **0,181 Hz** (5,520 s). O worker inteiro publicou a 3,816 Hz efetivos. Essas frequências dependem do ritmo de coleta de cada fonte, de snapshots repetidos e da duração medida; não são garantias.
+
+As idades máximas do cache no relatório foram 1,938 s para imediato, curto e médio, e 5,934 s para longo. Métricas de origem com intervalos mais lentos explicam idade acima da cadência nominal; todos esses tempos e a amostra estatística de origem ficam explícitos no snapshot.
+
+As contagens dos workers corresponderam a aproximadamente 4 Hz para CPU/rede/storage I/O, 2 Hz para memória/GPU, 1 Hz para processo/diskstats, 0,5 Hz para sensores/PSI, 0,2 Hz para bateria e 0,034 Hz para capacidade de storage. São publicações de batches: as 3.601 execuções do coletor GPU não significam 3.601 leituras de GPU disponíveis; a GPU permaneceu indisponível no guest. Inventários de sistema/RAM executaram uma vez e perf permaneceu desabilitado.
+
+O sink não inicializou dispositivo, FluidSynth, SoundFont ou backend de áudio. As medidas de despacho não representam latência audível. Resultados de sessão têm custo de observação de CPU/RSS a cada segundo e não incluem API/dashboard.
+
+#### Metas de desempenho
+
+| Meta | Medição C | Estado |
+|---|---:|---|
+| Média do mapeador ≤ 5 ms | 11,014 ms | Pendente |
+| p95 do mapeador ≤ 10 ms | 22,721 ms | Pendente |
+| CPU média do processo ≤ 8% de um núcleo | 8,549% | Pendente |
+| p95 de atraso do scheduler ≤ 2 ms | 3,211 ms | Pendente |
+| Zero passos pulados | 0 | Atendida |
+| Zero note-ons descartados | 4 | Pendente |
+| Sem regressão funcional | 189 passed, 1 skip | Atendida com ressalva do socket bloqueado pelo sandbox |
+
+A diferença de duração e a ausência de carga externa controlada impedem atribuir a melhora observada somente às caches. O perfil por função aponta menos varreduras e ordenações repetidas; as metas de latência e CPU seguem pendentes, e os quatro descartes tardios deixam o atraso do scheduler como risco antes de adicionar carga musical na Fase 6.
+
+### Git
+
+A implementação funcional da Fase 5 foi registrada separadamente no commit `b9abcee` (`feat: implement telemetry-driven musical mapping engine`). A branch local atual é `perf/musical-mapping-engine`, apontada para esse commit antes das alterações Fase 5.1. Os arquivos históricos `HARDWARE_PULSE_DEVELOPMENT_PLAN.md` e `docs/baseline-validation.md` continuam fora do commit. A otimização permanece sem commit; nenhum MR, push, merge ou trabalho da Fase 6 foi iniciado.

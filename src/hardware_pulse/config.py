@@ -103,6 +103,10 @@ class MusicalMappingConfig:
     short_horizon_seconds: float = 5.0
     medium_horizon_seconds: float = 30.0
     long_horizon_seconds: float = 180.0
+    immediate_feature_interval_seconds: float = 0.25
+    short_feature_interval_seconds: float = 0.5
+    medium_feature_interval_seconds: float = 1.0
+    long_feature_interval_seconds: float = 5.0
     history_seconds: float = 300.0
     history_capacity_per_metric: int = 2048
     maximum_metric_series: int = 256
@@ -138,6 +142,10 @@ class MusicalMappingConfig:
             "short_horizon_seconds": (2.0, 10.0),
             "medium_horizon_seconds": (15.0, 60.0),
             "long_horizon_seconds": (60.0, 300.0),
+            "immediate_feature_interval_seconds": (0.05, 60.0),
+            "short_feature_interval_seconds": (0.05, 60.0),
+            "medium_feature_interval_seconds": (0.05, 60.0),
+            "long_feature_interval_seconds": (0.05, 60.0),
             "history_seconds": (1.0, 3600.0),
             "maximum_sample_age_seconds": (0.1, 3600.0),
             "smoothing_seconds": (0.0, 600.0),
@@ -435,6 +443,10 @@ class AppConfig:
                 "short_horizon_seconds": "SHORT_HORIZON",
                 "medium_horizon_seconds": "MEDIUM_HORIZON",
                 "long_horizon_seconds": "LONG_HORIZON",
+                "immediate_feature_interval_seconds": "IMMEDIATE_FEATURE_INTERVAL",
+                "short_feature_interval_seconds": "SHORT_FEATURE_INTERVAL",
+                "medium_feature_interval_seconds": "MEDIUM_FEATURE_INTERVAL",
+                "long_feature_interval_seconds": "LONG_FEATURE_INTERVAL",
                 "history_seconds": "HISTORY_SECONDS",
                 "maximum_sample_age_seconds": "MAXIMUM_SAMPLE_AGE",
                 "smoothing_seconds": "SMOOTHING_SECONDS",

@@ -138,3 +138,13 @@ O diagnóstico usa o `TelemetrySampler` e o `MusicalTelemetryMapper` reais por v
 ## Limites desta fase
 
 Os nomes e pesos são hipóteses, não afirmações de que CPU, tráfego ou I/O tenham uma relação musical causal. Não houve avaliação de qualidade perceptiva ou playback. Neste ambiente WSL2, PSI/diskstats estão disponíveis; o inventário GPU no guest não demonstrou dispositivo compatível com NVML; sensor positivo e rede externa não foram validados. `perf.thread.*`, processo próprio, bandwidth física e atividade do host permanecem excluídos. Windows nativo, PDH/ETW, controladores AMD/Intel, energia e drivers não são implementados por esta fase.
+
+## Cache incremental da Fase 5.1
+
+Cada série mantém features exatas por horizonte. Por padrão, imediato recalcula a cada 0,25 s, curto a cada 0,5 s, médio a cada 1 s e longo a cada 5 s. Os quatro intervalos são configuráveis por variáveis `PC_MUSIC_MAPPING_*_FEATURE_INTERVAL`; a cadência do worker continua controlada separadamente por `PC_MUSIC_MAPPING_UPDATE_INTERVAL`.
+
+Uma amostra nova atualiza seu valor atual e a normalização. Percentis, mediana, MAD, tendência, variância e demais estatísticas de cada horizonte só são recalculados quando esse horizonte vence. Snapshot repetido reutiliza o feature inteiro sem inserir amostra. Se durações diferentes configuradas colidirem na mesma janela efetiva, compartilham o cálculo exato no intervalo mais rápido do grupo.
+
+`MappingSnapshot` expõe os contadores de features, horizontes e agregações recalculados/reutilizados. Cada feature registra a amostra mais recente e, em separado, a última amostra considerada pelas estatísticas, o instante de cálculo e a idade do cache. `reused=true` marca estatística reutilizada; a confiança ainda é recalculada por frescor.
+
+A agregação de uma dimensão é reutilizada enquanto a impressão digital das fontes, valores, normalizações e tendências de que depende permanecer igual. Isso não interrompe a atualização de suavização, dwell, histerese, slew, degradação ou atenuação de fontes perdidas. Eviction, expiração e mudança de escopo limpam o cache associado à série. Os resultados de perfil, testes e limites estão em [mapping-performance.md](mapping-performance.md).

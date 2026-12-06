@@ -1,5 +1,6 @@
 import json
 import math
+import statistics
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -82,6 +83,91 @@ def snapshot(*samples, snapshot_id=1, created=None, environment=ENVIRONMENT):
 
 def dimension(mapping_snapshot: MappingSnapshot, name: str):
     return next(item for item in mapping_snapshot.dimensions if item.name == name)
+
+
+def reference_horizon(points, window, now, deadzone):
+    cutoff = points[-1][0] - window
+    selected = [(instant, value) for instant, value in points if instant >= cutoff]
+    times = [instant for instant, _ in selected]
+    values = [value for _, value in selected]
+
+    def percentile(items, fraction):
+        ordered = sorted(items)
+        position = (len(ordered) - 1) * fraction
+        lower = math.floor(position)
+        upper = math.ceil(position)
+        return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+    median = percentile(values, 0.5)
+    mad = percentile([abs(value - median) for value in values], 0.5)
+    if len(times) > 1 and times[-1] > times[0]:
+        elapsed = times[-1] - times[0]
+        mean = (
+            sum(
+                (values[index - 1] + values[index]) * 0.5 * (times[index] - times[index - 1])
+                for index in range(1, len(times))
+            )
+            / elapsed
+        )
+        mean_square = (
+            sum(
+                (values[index - 1] ** 2 + values[index] ** 2)
+                * 0.5
+                * (times[index] - times[index - 1])
+                for index in range(1, len(times))
+            )
+            / elapsed
+        )
+        variance = max(0.0, mean_square - mean**2)
+        mean_time = statistics.fmean(times)
+        mean_value = statistics.fmean(values)
+        covariance = sum(
+            (instant - mean_time) * (value - mean_value)
+            for instant, value in zip(times, values, strict=True)
+        )
+        time_variance = sum((instant - mean_time) ** 2 for instant in times)
+        trend = covariance / time_variance if time_variance else 0.0
+    else:
+        mean = values[-1]
+        variance = 0.0
+        trend = 0.0
+    active = [value > deadzone for value in values]
+    return {
+        "sample_count": len(values),
+        "minimum": min(values),
+        "maximum": max(values),
+        "mean": mean,
+        "median": median,
+        "percentile_05": percentile(values, 0.05),
+        "percentile_95": percentile(values, 0.95),
+        "median_absolute_deviation": mad,
+        "trend_per_second": trend,
+        "volatility": math.sqrt(variance),
+        "peak_count": sum(
+            value > median + 3.0 * max(mad, abs(median) * 0.01, 1e-9) for value in values
+        ),
+        "active_duration_seconds": sum(
+            max(0.0, min(window, times[index] - times[index - 1]))
+            for index in range(1, len(times))
+            if active[index - 1] and active[index]
+        ),
+        "persistence": sum(active) / len(active),
+        "relative_intensity": (
+            0.0
+            if max(values) - min(values) <= 1e-12
+            else min(1.0, max(0.0, (values[-1] - min(values)) / (max(values) - min(values))))
+        ),
+        "confidence": min(
+            1.0,
+            max(
+                min(1.0, len(values) / 4.0) * 0.5,
+                min(1.0, (times[-1] - times[0]) / window) if len(times) > 1 else 0.0,
+            )
+            * min(1.0, max(0.0, 1.0 - (now - times[-1]) / 10.0)),
+        ),
+        "first_sample_monotonic": times[0],
+        "last_sample_monotonic": times[-1],
+    }
 
 
 def test_mapping_has_bounded_immutable_dimensions_and_serializes_finite_json():
@@ -301,6 +387,7 @@ def test_counter_baseline_and_reset_are_warming_up_until_a_valid_positive_delta(
     reset_snapshot = mapper.process(snapshot(reset, snapshot_id=3), now_monotonic=13.0)
     assert any(item.reason == "counter_baseline_or_reset" for item in reset_snapshot.rejections)
     assert all(item.signal_value >= 0 for item in reset_snapshot.features)
+    assert ("memory.swap.sin", None) not in mapper._feature_cache
 
     after_reset = sample(
         "memory.swap.sin", 15, unit="bytes", kind=MetricKind.COUNTER, timestamp=14.0
@@ -311,7 +398,14 @@ def test_counter_baseline_and_reset_are_warming_up_until_a_valid_positive_delta(
 
 
 def test_irregular_timestamps_extract_rolling_stats_trend_volatility_and_peaks():
-    mapper = MusicalTelemetryMapper()
+    mapper = MusicalTelemetryMapper(
+        MusicalMappingConfig(
+            immediate_feature_interval_seconds=0.05,
+            short_feature_interval_seconds=0.05,
+            medium_feature_interval_seconds=0.05,
+            long_feature_interval_seconds=0.05,
+        )
+    )
     values = [(10.0, 10.0), (10.4, 10.5), (11.1, 12.0), (12.0, 90.0), (12.3, 13.0)]
     final = None
     for index, (instant, value) in enumerate(values, start=1):
@@ -335,6 +429,92 @@ def test_irregular_timestamps_extract_rolling_stats_trend_volatility_and_peaks()
     assert 0 <= feature.relative_intensity <= 1
     assert {item.name for item in feature.horizons} == {"immediate", "short", "medium", "long"}
     assert feature.median_absolute_deviation > 0
+    reference_points = [(instant, value) for instant, value in values]
+    for horizon in feature.horizons:
+        expected = reference_horizon(
+            reference_points,
+            horizon.window_seconds,
+            now=12.3,
+            deadzone=mapper.config.deadzone,
+        )
+        for field, expected_value in expected.items():
+            actual_value = getattr(horizon, field)
+            if field == "sample_count":
+                assert actual_value == expected_value
+            else:
+                assert actual_value == pytest.approx(expected_value, abs=1e-12)
+
+
+def test_independent_horizon_refresh_and_duplicate_feature_cache_provenance():
+    mapper = MusicalTelemetryMapper()
+    first = mapper.process(snapshot(sample(value=10.0, timestamp=10.0)), now_monotonic=10.0)
+    assert first.horizons_recalculated == 4
+    assert first.horizons_reused == 0
+
+    second = mapper.process(
+        snapshot(sample(value=20.0, timestamp=10.25), snapshot_id=2), now_monotonic=10.25
+    )
+    feature = next(
+        item for item in second.features if item.metric_name == "cpu.utilization.total_percent"
+    )
+    assert second.features_recalculated == 1
+    assert second.horizons_recalculated == 1
+    assert second.horizons_reused == 3
+    assert feature.last_timestamp_monotonic == 10.25
+    assert feature.statistics_last_sample_monotonic == 10.0
+    assert feature.computed_at_monotonic == 10.0
+    assert feature.reused is True
+    serialized = second.to_dict(now_monotonic=10.25)
+    serialized_feature = serialized["features"][0]
+    assert serialized_feature["cache_age_seconds"] == pytest.approx(0.25)
+    assert serialized_feature["statistics_last_sample_monotonic"] == 10.0
+    assert serialized_feature["last_timestamp_monotonic"] == 10.25
+
+    duplicate = mapper.process(
+        snapshot(sample(value=20.0, timestamp=10.25), snapshot_id=3, created=10.5),
+        now_monotonic=10.5,
+    )
+    assert duplicate.accepted_samples == 0
+    assert duplicate.duplicate_samples == 1
+    assert duplicate.features_recalculated == 0
+    assert duplicate.features_reused == 1
+    assert duplicate.horizons_recalculated == 0
+    assert duplicate.horizons_reused == 4
+    assert duplicate.dimensions_reused == len(DIMENSIONS)
+
+    refreshed = mapper.process(
+        snapshot(sample(value=30.0, timestamp=10.51), snapshot_id=4), now_monotonic=10.51
+    )
+    assert refreshed.horizons_recalculated == 2
+    assert refreshed.horizons_reused == 2
+    assert refreshed.dimensions_recalculated == 5
+    assert refreshed.dimensions_reused == len(DIMENSIONS) - 5
+    feature = next(
+        item for item in refreshed.features if item.metric_name == "cpu.utilization.total_percent"
+    )
+    horizons = {item.name: item for item in feature.horizons}
+    assert horizons["immediate"].computed_at_monotonic == 10.51
+    assert horizons["short"].computed_at_monotonic == 10.51
+    assert horizons["medium"].computed_at_monotonic == 10.0
+    assert horizons["long"].computed_at_monotonic == 10.0
+
+
+def test_equal_effective_windows_share_one_exact_horizon_calculation():
+    mapper = MusicalTelemetryMapper()
+    first = sample(value=10.0, timestamp=10.0, window=60.0)
+    mapper.process(snapshot(first), now_monotonic=10.0)
+    second = sample(value=20.0, timestamp=11.0, window=60.0)
+    mapped = mapper.process(snapshot(second, snapshot_id=2), now_monotonic=11.0)
+    feature = next(item for item in mapped.features if item.metric_name == second.name)
+    horizons = {item.name: item for item in feature.horizons}
+    assert {horizons[name].window_seconds for name in ("immediate", "short", "medium")} == {60.0}
+    assert {horizons[name].computed_at_monotonic for name in ("immediate", "short", "medium")} == {
+        11.0
+    }
+    assert horizons["immediate"].sample_count == 2
+    assert horizons["short"].median == horizons["medium"].median
+    assert mapped.horizons_recalculated == 1
+    assert mapped.horizons_reused == 1
 
 
 def test_constant_signal_has_zero_trend_volatility_and_relative_intensity():
@@ -514,6 +694,8 @@ def test_environment_scope_change_clears_temporal_history_and_dimension_state():
 
     assert second.environment_scope == TelemetryScope.HOST_NATIVE.value
     assert second.accepted_samples == 1
+    assert second.features_recalculated == 1
+    assert second.dimensions_recalculated == len(DIMENSIONS)
     assert (
         next(
             item for item in second.features if item.metric_name == "cpu.utilization.total_percent"
@@ -524,7 +706,11 @@ def test_environment_scope_change_clears_temporal_history_and_dimension_state():
 
 def test_evicted_series_also_release_adaptive_normalizer_state():
     mapper = MusicalTelemetryMapper(
-        MusicalMappingConfig(network_interface="eth0", maximum_metric_series=1)
+        MusicalMappingConfig(
+            network_interface="eth0",
+            maximum_metric_series=1,
+            short_feature_interval_seconds=0.05,
+        )
     )
     for index in range(8):
         instant = 10.0 + index * 0.25
@@ -554,8 +740,56 @@ def test_evicted_series_also_release_adaptive_normalizer_state():
     next_snapshot = snapshot(sample(value=30.0, timestamp=12.25), snapshot_id=9, created=12.25)
     mapper.process(next_snapshot, now_monotonic=12.25)
     assert set(mapper._histories) == {("cpu.utilization.total_percent", None)}
+    assert network_key not in mapper._feature_cache
     assert network_key not in mapper._normalizer_ceilings
     assert network_key not in mapper._normalizer_timestamps
+
+
+def test_device_replacement_evicts_old_series_and_its_feature_cache():
+    mapper = MusicalTelemetryMapper(MusicalMappingConfig(maximum_metric_series=1))
+    old_device = sample(
+        "gpu.utilization_percent",
+        30.0,
+        unit="percent",
+        source="NVML",
+        timestamp=10.0,
+        measurement_scope=MeasurementScope.DEVICE,
+        device_id="gpu-0",
+    )
+    mapper.process(snapshot(old_device), now_monotonic=10.0)
+    old_key = (old_device.name, old_device.device_id)
+    assert old_key in mapper._feature_cache
+
+    replacement = sample(
+        "gpu.utilization_percent",
+        40.0,
+        unit="percent",
+        source="NVML",
+        timestamp=10.25,
+        measurement_scope=MeasurementScope.DEVICE,
+        device_id="gpu-1",
+    )
+    mapper.process(snapshot(replacement, snapshot_id=2), now_monotonic=10.25)
+    new_key = (replacement.name, replacement.device_id)
+    assert new_key in mapper._feature_cache
+    assert old_key not in mapper._histories
+    assert old_key not in mapper._last_signatures
+    assert old_key not in mapper._feature_cache
+
+
+def test_expired_series_removes_its_feature_cache_and_history():
+    mapper = MusicalTelemetryMapper(
+        MusicalMappingConfig(long_horizon_seconds=60.0, history_seconds=60.0)
+    )
+    key = ("cpu.utilization.total_percent", None)
+    mapper.process(snapshot(sample(value=30.0, timestamp=10.0)), now_monotonic=10.0)
+    assert key in mapper._feature_cache
+
+    unavailable = sample(value=None, status=MetricStatus.UNAVAILABLE, timestamp=70.1)
+    mapped = mapper.process(snapshot(unavailable, snapshot_id=2), now_monotonic=70.1)
+    assert key not in mapper._histories
+    assert key not in mapper._feature_cache
+    assert mapped.features_reused == 0
 
 
 def test_invalid_future_now_is_rejected_and_diagnostic_payload_has_finite_values():
