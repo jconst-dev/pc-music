@@ -27,6 +27,29 @@ Execução no WSL2, CPython 3.12.3, NumPy 2.5.5 e Pedalboard 0.9.26, com 1 s por
 
 Todos os p95 de DSP e total por bloco ficaram abaixo do orçamento teórico nesta execução offline. Isso valida apenas o caminho Python DSP/callback exercitado pelo script; `synthesis_ms` permaneceu `null`. O callback foi chamado em processo, não por PortAudio. Esses valores não validam síntese, fila em reprodução contínua, driver, latência de dispositivo, integração com telemetria ou áudio audível. A janela de callback é limitada às últimas 4.096 observações, conforme implementação.
 
+### Sessão real em Windows informada pelo usuário
+
+O app permaneceu ativo por **17 min 17 s** (15:13:31–15:30:48, horário de Brasília; data/build do Windows não informados). O usuário não consegue confirmar o tempo efetivamente ouvido nem avaliar estalos, cortes ou clipping auditivamente. A API reportou backend `fluidsynth-pcm`, estado `running`, worker vivo e sem falha. O dispositivo completo obtido pela enumeração foi **Headphones (High Definition Audio Device)**, estéreo, 44.100 Hz; o nome na API está truncado. Efeitos estavam desabilitados. O SoundFont informado foi `MuseScore_General.sf2`, versão da licença espelhada 0.2; a licença local foi relatada como salva ao lado do arquivo. A documentação e o arquivo de licença do espelho OSUOSL identificam MIT e exigem preservar avisos/atribuições, mas o hash do arquivo local não foi comparado nesta revisão ([licença do arquivo no espelho](https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General_License.md), [diretório e artefatos](https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/), [documentação MuseScore](https://musescore.org/en/handbook/2/soundfonts-and-sfz-files)).
+
+| Campo reportado | Valor |
+|---|---:|
+| Frames produzidos / consumidos | 45.560.832 / 45.560.320 |
+| Síntese média / p95 / máximo | 0,180 / 0,281 / 30,648 ms |
+| DSP médio / p95 / máximo | 0,258 / 0,427 / 15,181 ms |
+| Callback médio / p95 / máximo | 0,022 / 0,056 / 1,323 ms |
+| Latência reportada pelo dispositivo | 208,980 ms |
+| Comando até render: média / p95 / máximo | 15,218 / 32 / 93 ms |
+| Erro máximo reportado | 8.379 frames = 190 ms |
+| Underruns / silêncio inserido | 127 / 65.024 frames = 1,474 s |
+| Underflows do dispositivo | 3 |
+| Overruns / blocos descartados / erros do callback | 0 / 0 / 0 |
+| Clipping contado | 0 amostras |
+| Pico / RMS no snapshot consultado | 0,000668 / 0,000307 |
+
+Os 65.024 frames de silêncio correspondem a 127 blocos de 512 frames, aproximadamente 0,143% de `frames_consumed + silence_frames_from_underrun`. Portanto, houve continuidade operacional do stream e consumo de PCM, mas também lacunas documentadas; não se conclui que elas foram inaudíveis. Os tempos p95 de síntese e DSP ficaram abaixo do orçamento nominal de 11,61 ms por bloco, mas os máximos individuais o excederam. Não há medida de CPU/RSS da sessão.
+
+O campo `maximum_quantization_error_frames` compara o instante de geração com o deadline musical e pode incluir atraso do scheduler/produtor além da quantização de um bloco. O valor de 8.379 frames é maior que o bloco configurado de 512 frames; deve ser tratado como atraso total observado em relação ao deadline, não como erro causado somente pelo limite de bloco. A semântica e o atraso máximo precisam ser investigados antes de aceitar a precisão temporal.
+
 ## Limites desta validação
 
 O host disponível é WSL2 sem `libfluidsynth`, PortAudio de sistema, SoundFont verificado ou endpoint de áudio validado. O extra Python `audio` foi instalado do PyPI oficial conforme `uv.lock` para os testes offline; isso não fornece os runtimes nativos que faltam. Por isso, nenhum resultado desta máquina deve ser chamado de benchmark de síntese nativa ou de dispositivo. A reprodução integrada depende de runtime oficial, SoundFont permitido e endpoint estéreo acessível. Use os diagnósticos de `/api/stats` em um host habilitado para obter medições reais; preserve separadamente o resultado offline deste script.
