@@ -81,3 +81,7 @@ As verificações percorrem todas as referências das quatro progressões e limi
 ## O que os testes temporais significam
 
 Os testes com relógio manual verificam ordenação, deadlines, mudança de BPM, cancelamento, pausa, política de atraso e ausência de deriva lógica em 256 passos (16 compassos, 64 beats virtuais a 80 BPM). Eles não medem relógio do sistema operacional. A medição com relógio real é registrada em [validation.md](validation.md) e tampouco comprova playback ou latência do hardware.
+
+## Contratos rítmicos da teoria musical (Fase 6)
+
+`hardware_pulse.music.theory.rhythm` representa beats e durações teóricas por frações exatas e oferece fórmulas de compasso, agrupamentos, acentos, pausas, síncope, swing e quiálteras. Esses objetos são modelos de consulta/construção; não são consumidos pelo scheduler nesta fase. O contrato rítmico mantém um beat equivalente à semínima para ser compatível com a unidade musical existente. `MusicalEvent`, os deadlines monotônicos, o BPM, a subdivisão de quatro passos por beat e o relógio em produção não foram alterados. Nenhum cálculo de teoria é executado no caminho de note-on.

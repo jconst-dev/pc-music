@@ -1,4 +1,4 @@
-# Arquitetura após a Fase 5
+# Arquitetura após a Fase 6
 
 ## Organização
 
@@ -14,7 +14,12 @@ src/hardware_pulse/
 │   ├── composer_engine.py        # compositor procedural, consome Energy/Tension publicados
 │   ├── events.py                 # evento MIDI validado e baseado em beats
 │   ├── scheduler.py              # deadlines monotônicos, note-on/off e cancelamento
-│   └── sequencer.py              # produtor de passos sem sleeps acumulativos
+│   ├── sequencer.py              # produtor de passos sem sleeps acumulativos
+│   └── theory/                   # teoria/análise musical determinística e independente
+│       ├── notes.py / intervals.py / scales.py / keys.py
+│       ├── chords.py / harmony.py / cadences.py
+│       ├── voice_leading.py / modulation.py / counterpoint.py
+│       └── rhythm.py / analysis.py
 ├── telemetry/
 │   ├── models.py                 # amostras, estados, capabilities e snapshots imutáveis
 │   ├── sampler.py                # workers independentes, histórico e lifecycle
@@ -61,7 +66,7 @@ flowchart LR
 - **Provedores Linux avançados:** `linux_pressure` lê PSI/memória comprometida; `linux_diskstats` calcula fila por dispositivo guest; `linux_perf` é opt-in e mede só sua própria thread user-mode com eventos genéricos. Há workers e capabilities independentes. PDH/ETW Windows e provedores de fabricante não estão implementados nesta fase.
 - **Diagnóstico headless:** `hardware-pulse-diagnostics` cria sampler e mapeador, serializa snapshots reais/capabilities/regras/features/dimensões/rejeições e encerra os workers. Não instancia compositor, áudio, FluidSynth, Pedalboard ou SoundFont.
 - **Monitor legado:** `SystemMonitor` é apenas uma fachada de compatibilidade; sua serialização não inicia coleta. A função de compatibilidade de uso único inicia o sampler explicitamente e espera pela primeira publicação por até dois segundos.
-- **Música e áudio:** progressões, voicings, eventos, scheduler, backend MIDI e semântica de encerramento da Fase 2 permanecem. O mapeamento de métricas é heurístico e não implementa teoria geral, estilo, composição autônoma nova ou DSP.
+- **Música e áudio:** progressões, voicings, eventos, scheduler, backend MIDI e semântica de encerramento da Fase 2 permanecem. `music/theory` contém modelos independentes e determinísticos para teoria e análise musical, mas não é importado pelo compositor, scheduler, telemetria, API ou backend de áudio. O mapeamento de métricas continua heurístico e não escolhe progressões. Composição autônoma, integração decisória e DSP permanecem fora do escopo implementado.
 
 ## Ciclo de vida
 

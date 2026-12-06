@@ -29,6 +29,10 @@ PDH, ETW, AMD ADLX/SMI, Intel Level Zero Sysman, Intel PCM e AMD uProf foram ava
 
 Não foi adicionada dependência Python, nativa ou de frontend. Elegibilidade, tipos imutáveis, features, estatística, percentis/MAD, normalização logarítmica, suavização e serialização usam a biblioteca padrão (`dataclasses`, `collections`, `math`, `statistics`, `threading`, `time`, `json`). O lockfile não mudou. O módulo de mapeamento importa contratos/modelos do próprio projeto, não inicializa áudio, e o diagnóstico continua sem FluidSynth, Pedalboard e SoundFont.
 
+### Teoria musical da Fase 6
+
+O pacote `hardware_pulse.music.theory` usa apenas a biblioteca padrão (`dataclasses`, `fractions`, `itertools`, `math` e coleções/tipos padrão). Não foi adicionada dependência Python ou nativa, incluindo music21 ou NumPy; `pyproject.toml` e `uv.lock` não foram alterados. Importar os modelos teóricos não importa FluidSynth, Pedalboard, NVML nem inicializa dispositivo de áudio ou coletor.
+
 ## Resolução e instalação reproduzível
 
 - `requires-python` fixa a plataforma validada como candidata: Python 3.12 (`>=3.12,<3.13`). PyPI declara suporte a 3.12 para FastAPI, Uvicorn, pyFluidSynth, Pedalboard, Pytest e psutil; isso confirma compatibilidade declarada por upstream, não execução real em Windows.
