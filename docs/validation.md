@@ -726,3 +726,7 @@ Os p95 de DSP e tempo total por bloco ficaram abaixo do orçamento teórico nest
 | Suíte completa, Ruff, formatação e whitespace | Atendido com ressalva ambiental | 435 testes passaram; o teste que exige socket local foi ignorado por restrição do sandbox. Ruff, formato dos 21 arquivos Python da alteração e `git diff --check` passaram. |
 
 Não foram usados valores de telemetria simulados, sinais de benchmark no runtime, SoundFonts sem licença identificada nem binários nativos de procedência desconhecida. A sessão Windows e a confirmação auditiva são relatos do usuário, não verificados independentemente nesta máquina. O aceite integral da Fase 8 permanece pendente da investigação dos 127 underruns, dos 3 underflows, do atraso máximo de 190 ms e da avaliação de continuidade/artefatos audíveis. A Fase 9 não foi iniciada.
+
+### Complemento da avaliação auditiva e Fase 8.1
+
+Após esse registro, o usuário informou continuidade sem cortes perceptíveis, qualidade razoável, repetição musical muito alta e estalos/distorções frequentes. Essa avaliação é preservada e analisada em [audio-diagnostics-phase-8-1.md](audio-diagnostics-phase-8-1.md), junto com os limites de causalidade e o novo modo de diagnóstico. Os dados da sessão original não foram reescritos nem usados para fabricar estatísticas de eventos que não foram capturados.

@@ -185,7 +185,7 @@ class MemoryCollector(BaseCollector):
             )
 
     def _append_page_faults(self, samples, now: float, wall_time: datetime) -> None:
-        if os.name != "posix" or not (self.proc_root / "vmstat").is_file():
+        if not (self.proc_root / "vmstat").is_file():
             for name in ("memory.page_faults.total", "memory.major_page_faults.total"):
                 samples.append(
                     self.metric(

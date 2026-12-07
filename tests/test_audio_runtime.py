@@ -110,7 +110,11 @@ def test_pcm_backend_serializes_synth_access_and_measures_block_quantization(
     )
     engine = audio_engine_module.AudioEngine(config)
     assert engine._stream.started is True
-    assert engine._buffer.occupancy_blocks == 2
+    assert engine._buffer.occupancy_blocks <= config.audio_queue_blocks
+    assert (
+        engine.get_diagnostic_state()["prebuffer"]["blocks_at_stream_start"]
+        == config.audio_prebuffer_blocks
+    )
 
     now = time.monotonic()
     engine.play_note_at("keys", 60, 100, now - 0.01, now)
@@ -134,6 +138,11 @@ def test_pcm_backend_serializes_synth_access_and_measures_block_quantization(
     assert diagnostics.command_to_render_count == 1
     assert diagnostics.block_boundary_quantization_frames == config.buffer_size
     assert diagnostics.maximum_quantization_error_frames >= 0
+    detailed = engine.get_diagnostic_state()
+    assert detailed["render_timing"]["maximum_deadline_lateness_frames"] == (
+        diagnostics.maximum_quantization_error_frames
+    )
+    assert detailed["command_queue"]["wait_count"] > 0
 
     engine.stop_note("keys", 60)
     deadline = time.monotonic() + 1.0
@@ -144,3 +153,59 @@ def test_pcm_backend_serializes_synth_access_and_measures_block_quantization(
     assert ("off", 0, 60) in native.calls
     assert native.closed is True
     assert engine.get_diagnostics().state == "stopped"
+
+
+def test_diagnostic_role_mute_is_applied_on_synth_worker_without_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    soundfont = tmp_path / "verified-by-test.sf2"
+    soundfont.touch()
+    native = FakeNativeSynth(44_100, soundfont)
+    monkeypatch.setattr(audio_engine_module, "FluidSynthPCM", lambda *args: native)
+    monkeypatch.setattr(audio_engine_module, "StatefulEffects", lambda sample_rate: FakeEffects())
+    monkeypatch.setattr(audio_engine_module, "PCMProcessor", FakeProcessor)
+    monkeypatch.setattr(audio_engine_module, "load_sounddevice", lambda: FakeSoundDevice())
+    monkeypatch.setattr(
+        audio_engine_module,
+        "validate_output_device",
+        lambda sounddevice, device, audio_format: (
+            {"max_output_channels": 2, "default_samplerate": 44_100},
+            "test output",
+            1,
+        ),
+    )
+    settings = AppConfig(
+        soundfont_path=soundfont,
+        audio_backend="pcm",
+        audio_diagnostics_enabled=True,
+        audio_queue_blocks=2,
+        buffer_size=128,
+    )
+    engine = audio_engine_module.AudioEngine(settings)
+    stream = engine._stream
+
+    engine.set_role_muted("lead", True)
+    engine.play_note("lead", 60, 100)
+    deadline = time.monotonic() + 1.0
+    while engine._suppressed_note_ons == 0 and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert engine._role_mutes["lead"] is True
+    assert engine._suppressed_note_ons == 1
+    assert not any(call[0] == "on" and call[1] == 3 for call in native.calls)
+
+    engine.set_role_muted("lead", False)
+    engine.play_note("lead", 62, 100)
+    deadline = time.monotonic() + 1.0
+    while (
+        not any(call == ("on", 3, 62, 100) for call in native.calls) and time.monotonic() < deadline
+    ):
+        time.sleep(0.001)
+    assert any(call == ("on", 3, 62, 100) for call in native.calls)
+    assert engine._stream is stream
+
+    engine.set_effect_selection(["delay"])
+    state = engine.get_diagnostic_state()
+    assert state["effects"]["selected"] == ["delay"]
+    assert state["roles"]["lead"]["suppressed_note_ons"] == 1
+    assert state["roles"]["keys"]["suppressed_note_ons"] == 0
+    engine.shutdown()

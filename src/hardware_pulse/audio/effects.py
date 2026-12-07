@@ -6,7 +6,7 @@ import importlib
 import math
 from typing import Any
 
-from hardware_pulse.audio.pcm import AudioControls
+from hardware_pulse.audio.pcm import EFFECT_NAMES, AudioControls
 
 
 class DSPError(RuntimeError):
@@ -40,11 +40,21 @@ class StatefulEffects:
                     self._limiter,
                 ]
             )
+            self._plugins = {
+                "compressor": self._compressor,
+                "lowpass": self._lowpass,
+                "distortion": self._distortion,
+                "bitcrusher": self._bitcrush,
+                "delay": self._delay,
+                "reverb": self._reverb,
+                "limiter": self._limiter,
+            }
         except (ImportError, OSError, AttributeError, TypeError, ValueError) as exc:
             raise DSPError(f"Pedalboard/NumPy indisponível ou incompatível: {exc}") from exc
         self.sample_rate = sample_rate
         self.enabled = True
         self._smoothed = AudioControls()
+        self._last_enabled: set[str] | None = None
 
     @property
     def board(self) -> Any:
@@ -57,8 +67,29 @@ class StatefulEffects:
             raise DSPError("DSP espera PCM float32 com formato (2, frames).")
         if not np.isfinite(audio).all():
             raise DSPError("A entrada DSP contém NaN ou infinito.")
+        selected = set(
+            EFFECT_NAMES if controls.enabled_effects is None else controls.enabled_effects
+        )
         if not self.enabled or not controls.effects_enabled:
-            return audio.copy()
+            selected.clear()
+
+        previous = self._last_enabled
+        transition = previous is not None and previous != selected
+        if transition and not selected and previous:
+            try:
+                previous_audio = self._process_chain(audio, previous)
+            except Exception as exc:
+                raise DSPError(f"Falha ao processar a cadeia DSP anterior: {exc}") from exc
+            for name in previous:
+                self._plugins[name].reset()
+            self._last_enabled = selected.copy()
+            fade = np.linspace(0.0, 1.0, audio.shape[1], dtype=np.float32)[np.newaxis, :]
+            return previous_audio * (1.0 - fade) + audio * fade
+
+        changed = set() if previous is None else previous.symmetric_difference(selected)
+        for name in changed:
+            self._plugins[name].reset()
+        self._last_enabled = selected.copy()
 
         alpha = 1.0 - math.exp(-(audio.shape[1] / self.sample_rate) / 0.25)
         self._smoothed = AudioControls(
@@ -73,6 +104,7 @@ class StatefulEffects:
             effects_enabled=True,
             muted=controls.muted,
             dimensions_used=controls.dimensions_used,
+            enabled_effects=controls.enabled_effects,
         )
         current = self._smoothed
         self._lowpass.cutoff_frequency_hz = min(
@@ -83,7 +115,20 @@ class StatefulEffects:
         self._bitcrush.bit_depth = max(8, 16 - round(current.tension * 8))
         self._delay.mix = current.texture_density * 0.08
         self._reverb.wet_level = 0.05 + current.texture_density * 0.18
+        if not selected:
+            return audio.copy()
         try:
-            return self._board.process(audio, self.sample_rate, reset=False)
+            processed = self._process_chain(audio, selected)
+            if transition:
+                fade = np.linspace(0.0, 1.0, audio.shape[1], dtype=np.float32)[np.newaxis, :]
+                return audio * (1.0 - fade) + processed * fade
+            return processed
         except Exception as exc:
             raise DSPError(f"Falha ao processar bloco DSP: {exc}") from exc
+
+    def _process_chain(self, audio: Any, selected: set[str]) -> Any:
+        processed = audio
+        for name in EFFECT_NAMES:
+            if name in selected:
+                processed = self._plugins[name].process(processed, self.sample_rate, reset=False)
+        return processed

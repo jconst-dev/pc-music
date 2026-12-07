@@ -9,10 +9,13 @@ from collections.abc import Callable
 from typing import Any
 
 from hardware_pulse.audio.audio_engine import AudioEngine
+from hardware_pulse.audio.diagnostic_sessions import AudioDiagnosticSessionController
 from hardware_pulse.config import AppConfig, ConfigurationError, MusicalMappingConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
 from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.music.composition import AutonomousComposerEngine
+from hardware_pulse.music.event_diagnostics import MusicalEventDiagnostics
+from hardware_pulse.music.lead_event_capture import LeadEventCapture
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
 from hardware_pulse.telemetry.musical_mapping import DIMENSIONS, MusicalTelemetryMapper
@@ -134,6 +137,20 @@ class ApplicationRuntime:
         self.monitor = monitor
         self.composer = composer
         self.audio = audio
+        self.event_diagnostics = (
+            MusicalEventDiagnostics() if config.audio_diagnostics_enabled else None
+        )
+        self.lead_capture = (
+            LeadEventCapture(sample_rate=config.sample_rate)
+            if config.audio_diagnostics_enabled
+            else None
+        )
+        if self.event_diagnostics is not None:
+            setattr(self.composer, "audio_event_diagnostics", self.event_diagnostics)
+            setattr(self.audio, "lead_event_capture", self.lead_capture)
+            observer_setter = getattr(self.audio, "set_midi_event_observer", None)
+            if callable(observer_setter):
+                observer_setter(self.lead_capture.observe_render_event)
         self.server_factory = server_factory
         self.scheduler_factory = scheduler_factory
         self.sequencer_factory = sequencer_factory
@@ -162,6 +179,7 @@ class ApplicationRuntime:
         self.stop_event = threading.Event()
         self.scheduler: MusicalScheduler | None = None
         self.sequencer: CompositionSequencer | None = None
+        self.diagnostic_sessions: AudioDiagnosticSessionController | None = None
         self.server: Any | None = None
         self.server_thread: threading.Thread | None = None
         self.mapping_thread: threading.Thread | None = None
@@ -189,12 +207,28 @@ class ApplicationRuntime:
             self._start_api_server()
             self.scheduler = self.scheduler_factory(self.audio, self.composer.bpm)
             self.scheduler.start(threaded=True)
+            if self.event_diagnostics is not None:
+                setattr(self.composer, "audio_scheduler", self.scheduler)
+                self.scheduler.event_observer = self.lead_capture.observe_scheduler_event
 
+            sequencer_options: dict[str, Any] = {
+                "after_step": self._update_for_next_step,
+            }
+            if self.event_diagnostics is not None:
+                sequencer_options["event_observer"] = self._observe_musical_events
             self.sequencer = self.sequencer_factory(
-                self.composer,
-                self.scheduler,
-                after_step=self._update_for_next_step,
+                self.composer, self.scheduler, **sequencer_options
             )
+            if self.event_diagnostics is not None:
+                setattr(self.composer, "audio_sequencer", self.sequencer)
+                self.diagnostic_sessions = AudioDiagnosticSessionController(
+                    self.lead_capture,
+                    self.audio,
+                    self.scheduler,
+                    self.sequencer,
+                    self.config,
+                )
+                setattr(self.audio, "diagnostic_sessions", self.diagnostic_sessions)
             self.sequencer.run(self.stop_event)
             if self.server_error is not None:
                 raise RuntimeError("O servidor da API encerrou com erro.") from self.server_error
@@ -209,10 +243,12 @@ class ApplicationRuntime:
             if self._closed:
                 return
             self._closed = True
-            self.stop_event.set()
-            server = self.server
-            server_thread = self.server_thread
-            scheduler = self.scheduler
+        if self.diagnostic_sessions is not None:
+            self.diagnostic_sessions.shutdown()
+        self.stop_event.set()
+        server = self.server
+        server_thread = self.server_thread
+        scheduler = self.scheduler
 
         if server is not None:
             server.should_exit = True
@@ -287,6 +323,19 @@ class ApplicationRuntime:
         now = max(time.monotonic(), telemetry_snapshot.created_monotonic)
         mapping_snapshot = self.mapping_engine.process(telemetry_snapshot, now_monotonic=now)
         self.composer.apply_mapping_snapshot(mapping_snapshot)
+
+    def _observe_musical_events(self, events, absolute_step: int, composition_snapshot) -> None:
+        if self.event_diagnostics is None:
+            return
+        get_mapping_snapshot = getattr(self.composer, "get_mapping_snapshot", None)
+        mapping_snapshot = get_mapping_snapshot() if callable(get_mapping_snapshot) else None
+        self.event_diagnostics.observe(
+            events, absolute_step, composition_snapshot, mapping_snapshot
+        )
+        if self.lead_capture is not None:
+            self.lead_capture.observe_step(
+                events, absolute_step, composition_snapshot, mapping_snapshot
+            )
 
     def _start_mapping_worker(self) -> None:
         if self.mapping_engine is None:
@@ -376,7 +425,10 @@ def main(config: AppConfig | None = None) -> None:
         if settings.composition.mode == "autonomous":
             composer = AutonomousComposerEngine(settings.music, settings.composition)
         else:
-            composer = ComposerEngine(settings.music)
+            composer = ComposerEngine(
+                settings.music,
+                seed=settings.composition.seed if settings.audio_diagnostics_enabled else None,
+            )
         audio = AudioEngine(settings)
         runtime = ApplicationRuntime(settings, monitor, composer, audio)
         runtime.run()

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from hardware_pulse.contracts import CompositionEngine
+from hardware_pulse.music.events import MusicalEvent
 from hardware_pulse.music.scheduler import MonotonicClock, MusicalScheduler
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,11 +33,13 @@ class CompositionSequencer:
         *,
         clock: MonotonicClock | None = None,
         after_step: Callable[[], None] | None = None,
+        event_observer: Callable[[tuple[MusicalEvent, ...], int, Any], None] | None = None,
     ) -> None:
         self.composer = composer
         self.scheduler = scheduler
         self.clock = clock or scheduler.clock
         self.after_step = after_step
+        self.event_observer = event_observer
         self._next_step = 0
         self._steps_scheduled = 0
         self._steps_skipped = 0
@@ -80,7 +87,16 @@ class CompositionSequencer:
             self._steps_skipped += skipped
             self._next_step = due_step
 
-        events = self.composer.get_next_step(self._next_step % 16)
+        absolute_step = self._next_step
+        events = self.composer.get_next_step(absolute_step % 16)
+        if self.event_observer is not None:
+            snapshotter = getattr(self.composer, "get_state_snapshot", None)
+            try:
+                self.event_observer(
+                    tuple(events), absolute_step, snapshotter() if callable(snapshotter) else None
+                )
+            except Exception:
+                logger.exception("Falha isolada no observador de diagnóstico musical.")
         self.scheduler.schedule_many(events)
         self._next_step += 1
         self._steps_scheduled += 1

@@ -238,6 +238,44 @@ header {
 .card h3 { margin: 1.25rem 0 0.5rem; font-size: 0.75rem; color: var(--text-secondary); }
 .advanced-card { grid-column: 1 / -1; }
 .advanced-note { margin: -0.75rem 0 1rem; color: var(--text-secondary); font-size: 0.8rem; }
+[hidden] { display: none !important; }
+.diagnostic-roles, .diagnostic-effects, .diagnostic-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+    margin: 0.8rem 0;
+}
+.diagnostic-role, .diagnostic-effect {
+    border: 1px solid var(--border-color);
+    border-radius: 0.65rem;
+    padding: 0.65rem 0.8rem;
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--text-primary);
+}
+.diagnostic-role { min-width: 8rem; text-align: left; cursor: pointer; }
+.diagnostic-role[aria-pressed="true"] { border-color: #ff8b7a; }
+.diagnostic-role[aria-pressed="false"] { border-color: #00ff88; }
+.diagnostic-effect { display: flex; gap: 0.5rem; align-items: center; }
+.diagnostic-actions button {
+    border: 1px solid var(--accent-blue);
+    border-radius: 0.55rem;
+    padding: 0.6rem 0.85rem;
+    background: rgba(0, 242, 255, 0.08);
+    color: var(--text-primary);
+    cursor: pointer;
+}
+.diagnostic-actions button:hover, .diagnostic-role:hover { background: rgba(0, 242, 255, 0.16); }
+.diagnostic-actions button:disabled { cursor: not-allowed; opacity: 0.45; }
+.diagnostic-field { display: flex; flex-direction: column; gap: 0.35rem; color: var(--text-secondary); font-size: 0.8rem; }
+.diagnostic-field select {
+    border: 1px solid var(--border-color);
+    border-radius: 0.55rem;
+    padding: 0.6rem 0.75rem;
+    background: #101824;
+    color: var(--text-primary);
+}
+.diagnostic-download { color: var(--accent-blue); align-self: center; }
 
 /* Network */
 .net-stats {

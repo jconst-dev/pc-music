@@ -112,6 +112,57 @@
             <div class="stats-list" id="mapping-dimensions"></div>
             <div class="stats-list" id="mapping-rejections"></div>
         </section>
+
+        <section class="card advanced-card" id="audio-diagnostics" hidden>
+            <div class="card-header">
+                <h2>DIAGNÓSTICO DE ÁUDIO</h2>
+                <span class="badge" id="audio-diagnostic-status">modo desligado</span>
+            </div>
+            <p class="advanced-note">Controles locais para isolar os cinco papéis MIDI e comparar bypass, efeitos individuais e cadeia completa. Alterações são aplicadas durante a reprodução.</p>
+            <div class="diagnostic-roles" id="audio-role-controls"></div>
+            <h3>Seleção de efeitos DSP</h3>
+            <div class="diagnostic-effects" id="audio-effect-controls"></div>
+            <div class="diagnostic-actions">
+                <button type="button" id="audio-effects-apply">Aplicar seleção</button>
+                <button type="button" id="audio-effects-bypass">Todos desabilitados</button>
+                <button type="button" id="audio-effects-full">Cadeia completa</button>
+            </div>
+            <h3>Captura real do Lead e comparação determinística</h3>
+            <p class="advanced-note">A captura usa os eventos emitidos pelo compositor e a telemetria atual. O replay pausa novas decisões musicais e mantém a sequência capturada; todos os testes desta seção usam DSP em bypass.</p>
+            <div class="diagnostic-actions">
+                <label class="diagnostic-field">Captura
+                    <select id="audio-capture-duration">
+                        <option value="60">60 segundos</option>
+                        <option value="90">90 segundos</option>
+                        <option value="120">120 segundos</option>
+                    </select>
+                </label>
+                <button type="button" id="audio-capture-start">Capturar Lead</button>
+                <button type="button" id="audio-capture-stop">Encerrar captura</button>
+            </div>
+            <div class="diagnostic-actions">
+                <label class="diagnostic-field">Preset de comparação
+                    <select id="audio-diagnostic-program">
+                        <option value="28">28 · GM 29 · Muted Guitar</option>
+                        <option value="0">0 · GM 1 · Acoustic Grand Piano</option>
+                        <option value="24">24 · GM 25 · Nylon Guitar</option>
+                        <option value="73">73 · GM 74 · Flute</option>
+                        <option value="40">40 · GM 41 · Violin</option>
+                    </select>
+                </label>
+                <button type="button" id="audio-capture-replay">Reproduzir captura</button>
+                <button type="button" id="audio-synth-tests">Testes A–J</button>
+                <button type="button" id="audio-offline-render">Renderizar WAV offline</button>
+                <button type="button" id="audio-diagnostic-stop">Encerrar diagnóstico</button>
+                <button type="button" id="audio-diagnostic-restore">Restaurar configuração original</button>
+                <a class="diagnostic-download" id="audio-capture-report-download" href="/api/audio/diagnostics/capture/report" download="pc-music-lead-capture.json" hidden>Baixar eventos capturados (JSON)</a>
+                <a class="diagnostic-download" id="audio-offline-download" href="/api/audio/diagnostics/offline-render.wav" hidden>Ouvir/baixar último WAV</a>
+            </div>
+            <div class="stats-list" id="audio-capture-summary"></div>
+            <div class="stats-list" id="audio-session-summary"></div>
+            <div class="stats-list" id="audio-diagnostic-summary"></div>
+            <p class="advanced-note" id="audio-diagnostic-feedback" aria-live="polite"></p>
+        </section>
     </main>
 
     <script src="/static/script.js"></script>

@@ -9,6 +9,16 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
+EFFECT_NAMES = (
+    "compressor",
+    "lowpass",
+    "distortion",
+    "bitcrusher",
+    "delay",
+    "reverb",
+    "limiter",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class AudioFormat:
@@ -77,6 +87,7 @@ class AudioControls:
     effects_enabled: bool = True
     muted: bool = False
     dimensions_used: tuple[str, ...] = ()
+    enabled_effects: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         for name in ("master_volume", "energy", "tension", "brightness", "texture_density"):
@@ -93,6 +104,15 @@ class AudioControls:
             not isinstance(name, str) or not name for name in self.dimensions_used
         ):
             raise ValueError("dimensions_used contém um nome inválido.")
+        if self.enabled_effects is not None and (
+            not isinstance(self.enabled_effects, tuple)
+            or any(
+                not isinstance(name, str) or name not in EFFECT_NAMES
+                for name in self.enabled_effects
+            )
+            or len(set(self.enabled_effects)) != len(self.enabled_effects)
+        ):
+            raise ValueError("enabled_effects contém efeitos desconhecidos ou duplicados.")
 
 
 class AudioPipelineState(StrEnum):
@@ -107,7 +127,15 @@ class AudioPipelineState(StrEnum):
 class AudioSynthCommand:
     """Validated MIDI/control operation crossing from scheduler to synth owner."""
 
-    kind: Literal["note_on", "note_off", "control_change", "all_notes_off", "shutdown"]
+    kind: Literal[
+        "note_on",
+        "note_off",
+        "control_change",
+        "channel_mute",
+        "program_select",
+        "all_notes_off",
+        "shutdown",
+    ]
     submitted_at_monotonic: float
     deadline_monotonic: float
     channel: int | None = None
@@ -115,9 +143,20 @@ class AudioSynthCommand:
     velocity: int | None = None
     controller: int | None = None
     value: int | None = None
+    program: int | None = None
+    bank: int | None = None
+    event_id: str | None = None
 
     def __post_init__(self) -> None:
-        allowed = {"note_on", "note_off", "control_change", "all_notes_off", "shutdown"}
+        allowed = {
+            "note_on",
+            "note_off",
+            "control_change",
+            "channel_mute",
+            "program_select",
+            "all_notes_off",
+            "shutdown",
+        }
         if self.kind not in allowed:
             raise ValueError("Tipo de comando de áudio desconhecido.")
         for name in ("submitted_at_monotonic", "deadline_monotonic"):
@@ -129,7 +168,9 @@ class AudioSynthCommand:
                 or value < 0
             ):
                 raise ValueError(f"{name} precisa ser finito e não negativo.")
-        if self.kind in {"note_on", "note_off", "control_change"}:
+        if self.kind in {
+            "note_on", "note_off", "control_change", "channel_mute", "program_select"
+        }:
             self._validate_range("channel", self.channel, 0, 15)
         if self.kind in {"note_on", "note_off"}:
             self._validate_range("pitch", self.pitch, 0, 127)
@@ -138,6 +179,15 @@ class AudioSynthCommand:
         if self.kind == "control_change":
             self._validate_range("controller", self.controller, 0, 127)
             self._validate_range("value", self.value, 0, 127)
+        if self.kind == "channel_mute":
+            self._validate_range("value", self.value, 0, 1)
+        if self.kind == "program_select":
+            self._validate_range("program", self.program, 0, 127)
+            self._validate_range("bank", self.bank, 0, 16_383)
+        if self.event_id is not None and (
+            not isinstance(self.event_id, str) or not self.event_id.strip()
+        ):
+            raise ValueError("event_id precisa ser uma string não vazia quando fornecido.")
 
     @staticmethod
     def _validate_range(name: str, value: int | None, minimum: int, maximum: int) -> None:

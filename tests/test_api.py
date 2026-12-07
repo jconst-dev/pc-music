@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from hardware_pulse.api.server import create_app
 from hardware_pulse.config import AppConfig
@@ -261,6 +262,220 @@ def test_loopback_uvicorn_server_shuts_down_without_orphan_thread() -> None:
         thread.join(timeout=3)
 
     assert not thread.is_alive()
+
+
+def test_local_audio_diagnostic_api_exposes_role_and_effect_controls() -> None:
+    class DiagnosticAudio:
+        def __init__(self):
+            self.mutes = []
+            self.effects = []
+
+        def get_diagnostic_state(self):
+            return {"enabled": True, "roles": {}, "effects": {"selected": self.effects}}
+
+        def set_role_muted(self, instrument, muted):
+            self.mutes.append((instrument, muted))
+
+        def set_effect_selection(self, effects):
+            self.effects = list(effects)
+
+    audio = DiagnosticAudio()
+    config = AppConfig(audio_diagnostics_enabled=True)
+    app = create_app(
+        engine=audio,
+        composer=ComposerEngine(seed=4),
+        monitor=StubMonitor(),
+        config=config,
+    )
+
+    openapi = app.openapi()
+    operations = (
+        openapi["paths"]["/api/audio/diagnostics"]["get"],
+        openapi["paths"]["/api/audio/diagnostics/roles/{instrument}"]["put"],
+        openapi["paths"]["/api/audio/diagnostics/effects"]["put"],
+    )
+    assert all(
+        parameter.get("name") != "request"
+        for operation in operations
+        for parameter in operation.get("parameters", [])
+    )
+
+    get_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/audio/diagnostics"
+    )
+    mute_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/audio/diagnostics/roles/{instrument}"
+    )
+    effects_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/audio/diagnostics/effects"
+    )
+
+    status = asyncio.run(get_endpoint(make_api_request("GET", "/api/audio/diagnostics")))
+    mute = asyncio.run(
+        mute_endpoint(
+            "lead",
+            make_api_request("PUT", "/api/audio/diagnostics/roles/lead", {"muted": True}),
+        )
+    )
+    effects = asyncio.run(
+        effects_endpoint(
+            make_api_request(
+                "PUT", "/api/audio/diagnostics/effects", {"effects": ["compressor", "delay"]}
+            )
+        )
+    )
+    bypass = asyncio.run(
+        effects_endpoint(make_api_request("PUT", "/api/audio/diagnostics/effects", {"effects": []}))
+    )
+
+    assert status["enabled"] is True
+    assert mute == {"instrument": "lead", "muted": True}
+    assert effects == {"effects": ["compressor", "delay"], "bypass": False}
+    assert bypass == {"effects": [], "bypass": True}
+    assert audio.mutes == [("lead", True)]
+    assert audio.effects == []
+
+
+def test_audio_session_routes_keep_request_objects_out_of_openapi_parameters() -> None:
+    class DiagnosticSessions:
+        def snapshot(self):
+            return {"capture": {"state": "idle"}, "job": {"state": "idle"}}
+
+        def start_capture(self, duration):
+            return {"duration_seconds": duration}
+
+        def stop_capture(self):
+            return {"state": "closing"}
+
+        def capture_report(self):
+            return {"events": []}
+
+        def start_replay(self, program):
+            return {"program": program}
+
+        def start_synth_tests(self, program):
+            return {"program": program}
+
+        def start_offline_render(self, program):
+            return {"program": program}
+
+        def stop_job(self):
+            return {"state": "cancelled"}
+
+        def restore_configuration(self):
+            return {"restored": True}
+
+        def offline_render_path(self):
+            return None
+
+    class DiagnosticAudio:
+        diagnostic_sessions = DiagnosticSessions()
+
+    app = create_app(
+        engine=DiagnosticAudio(),
+        monitor=StubMonitor(),
+        config=AppConfig(audio_diagnostics_enabled=True),
+    )
+    openapi = app.openapi()
+    session_paths = (
+        ("/api/audio/diagnostics/session", "get"),
+        ("/api/audio/diagnostics/capture", "post"),
+        ("/api/audio/diagnostics/capture/stop", "put"),
+        ("/api/audio/diagnostics/capture/report", "get"),
+        ("/api/audio/diagnostics/replay", "post"),
+        ("/api/audio/diagnostics/synth-tests", "post"),
+        ("/api/audio/diagnostics/offline-render", "post"),
+        ("/api/audio/diagnostics/job/stop", "put"),
+        ("/api/audio/diagnostics/restore", "post"),
+        ("/api/audio/diagnostics/offline-render.wav", "get"),
+    )
+    for path, method in session_paths:
+        operation = openapi["paths"][path][method]
+        assert all(
+            parameter.get("name") != "request" for parameter in operation.get("parameters", [])
+        )
+
+
+def test_audio_diagnostic_api_rejects_non_loopback_clients_and_foreign_origins() -> None:
+    class DiagnosticAudio:
+        def get_diagnostic_state(self):
+            return {"enabled": True}
+
+        def set_role_muted(self, _instrument, _muted):
+            raise AssertionError("A chamada remota não deve chegar ao backend.")
+
+    app = create_app(
+        engine=DiagnosticAudio(),
+        monitor=StubMonitor(),
+        config=AppConfig(audio_diagnostics_enabled=True),
+    )
+    mute_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/audio/diagnostics/roles/{instrument}"
+    )
+    with pytest.raises(HTTPException) as remote:
+        asyncio.run(
+            mute_endpoint(
+                "lead",
+                make_api_request(
+                    "PUT",
+                    "/api/audio/diagnostics/roles/lead",
+                    {"muted": True},
+                    client=("192.0.2.9", 12345),
+                ),
+            )
+        )
+    with pytest.raises(HTTPException) as foreign_origin:
+        asyncio.run(
+            mute_endpoint(
+                "lead",
+                make_api_request(
+                    "PUT",
+                    "/api/audio/diagnostics/roles/lead",
+                    {"muted": True},
+                    headers={"origin": "http://localhost:9999"},
+                ),
+            )
+        )
+
+    assert remote.value.status_code == 403
+    assert foreign_origin.value.status_code == 403
+
+
+def make_api_request(method, path, body=None, *, headers=None, client=("127.0.0.1", 8000)):
+    payload = b"" if body is None else json.dumps(body).encode()
+    request_headers = [(b"host", b"127.0.0.1:8321")]
+    if body is not None:
+        request_headers.append((b"content-type", b"application/json"))
+    for name, value in (headers or {}).items():
+        request_headers.append((name.lower().encode(), value.encode()))
+
+    async def receive():
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    return Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode(),
+            "query_string": b"",
+            "headers": request_headers,
+            "client": client,
+            "server": ("127.0.0.1", 8321),
+        },
+        receive,
+    )
 
 
 def test_dashboard_uses_safe_dom_apis_for_environment_strings() -> None:
