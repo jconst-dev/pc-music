@@ -121,11 +121,14 @@ class LeadEventCapture:
             or ()
         )
         if mapping_snapshot is not None:
-            dimensions = tuple(
-                item.name
-                for item in getattr(mapping_snapshot, "dimensions", ())
-                if getattr(item, "consumed_by_composer", False)
-            ) or dimensions
+            dimensions = (
+                tuple(
+                    item.name
+                    for item in getattr(mapping_snapshot, "dimensions", ())
+                    if getattr(item, "consumed_by_composer", False)
+                )
+                or dimensions
+            )
         phrase_index = getattr(
             composition_snapshot, "phrase_index", absolute_step // self.phrase_steps
         )
@@ -139,8 +142,8 @@ class LeadEventCapture:
             pitches = tuple(getattr(motif, "pitches", ()))
             durations = tuple(getattr(motif, "durations_steps", ()))
             if pitches:
-                motif_id = "motif:" + ",".join(map(str, pitches)) + "/" + ",".join(
-                    map(str, durations)
+                motif_id = (
+                    "motif:" + ",".join(map(str, pitches)) + "/" + ",".join(map(str, durations))
                 )
 
         with self._lock:
@@ -151,7 +154,7 @@ class LeadEventCapture:
                     self._close_deadline_monotonic = now + 3.0
                 else:
                     for event in events:
-                        if event.instrument != "lead":
+                        if getattr(event, "role", None) != "lead" and event.instrument != "lead":
                             continue
                         if len(self._events) >= MAX_CAPTURE_EVENTS:
                             self._truncated = True
@@ -162,7 +165,13 @@ class LeadEventCapture:
                         record = {
                             "event_id": event.event_id,
                             "instrument": event.instrument,
+                            "role": getattr(event, "role", event.instrument),
                             "channel": event.channel,
+                            "requested_program_index_0_based": getattr(
+                                event, "program_index_0_based", None
+                            ),
+                            "requested_bank": getattr(event, "midi_bank", None),
+                            "articulation": getattr(event, "articulation", None),
                             "program_at_capture": self._capture_program,
                             "pitch": event.pitch,
                             "velocity": event.velocity,
@@ -278,9 +287,7 @@ class LeadEventCapture:
             terminal = self._state in {"ready", "incomplete"}
             if terminal and self._statistics_cache is None:
                 self._statistics_cache = self._analyze(self._events)
-            events = (
-                [self._copy_event(event) for event in self._events] if include_events else []
-            )
+            events = [self._copy_event(event) for event in self._events] if include_events else []
             pcm_snapshots = self._copy_pcm_snapshots(include_pcm_trace)
             statistics_snapshot = (
                 copy.deepcopy(self._statistics_cache)
@@ -302,8 +309,7 @@ class LeadEventCapture:
                     if self._start_monotonic is None
                     else max(
                         0.0,
-                        (self._closed_monotonic or time.monotonic())
-                        - self._start_monotonic,
+                        (self._closed_monotonic or time.monotonic()) - self._start_monotonic,
                     )
                 ),
                 "close_deadline_monotonic": self._close_deadline_monotonic,
@@ -402,8 +408,7 @@ class LeadEventCapture:
             if event["planned_duration_seconds"] is not None
         ]
         effective_durations = [
-            event["note_off_dispatched_at_monotonic"]
-            - event["note_on_dispatched_at_monotonic"]
+            event["note_off_dispatched_at_monotonic"] - event["note_on_dispatched_at_monotonic"]
             for event in ordered
             if event["note_off_dispatched_at_monotonic"] is not None
             and event["note_on_dispatched_at_monotonic"] is not None
@@ -482,9 +487,7 @@ class LeadEventCapture:
         )
         pcm_correlation = self._pcm_time_correlation(ordered)
         dimension_counts = Counter(
-            dimension
-            for event in ordered
-            for dimension in event["dimensions_consumed"]
+            dimension for event in ordered for dimension in event["dimensions_consumed"]
         )
         duplicate_ids = len(events) - len({event["event_id"] for event in events})
         late_note_offs = sum(
@@ -507,17 +510,14 @@ class LeadEventCapture:
             "pitch_distribution": {
                 str(key): value for key, value in sorted(Counter(pitches).items())
             },
-            "most_frequent_pitch": (
-                Counter(pitches).most_common(1)[0][0] if pitches else None
-            ),
+            "most_frequent_pitch": (Counter(pitches).most_common(1)[0][0] if pitches else None),
             "maximum_identical_pitch_run": longest_run,
             "rendered_distinct_pitches": len(set(rendered_pitches)),
             "rendered_pitch_distribution": {
                 str(key): value for key, value in sorted(Counter(rendered_pitches).items())
             },
             "rendered_consecutive_identical_pitches": sum(
-                before == after
-                for before, after in zip(rendered_pitches, rendered_pitches[1:])
+                before == after for before, after in zip(rendered_pitches, rendered_pitches[1:])
             ),
             "rendered_maximum_identical_pitch_run": rendered_longest_run,
             "melodic_interval_semitones": _numeric_summary(list(map(float, melodic_intervals))),
@@ -602,9 +602,9 @@ class LeadEventCapture:
         ]
         latency = diagnostics.get("device_reported_latency_seconds") or 0.0
         queued = diagnostics.get("nominal_queued_audio_ms") or 0.0
-        block_window = self.sample_rate and float(
-            diagnostics.get("block_frames", 0) or 0
-        ) / self.sample_rate
+        block_window = (
+            self.sample_rate and float(diagnostics.get("block_frames", 0) or 0) / self.sample_rate
+        )
         correlation_window = max(
             block_window,
             float(latency) + float(queued) / 1000.0 + block_window,

@@ -384,6 +384,82 @@ class CompositionConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class OrchestrationConfig:
+    """Bounded opt-in controls for the advanced instrumental layer."""
+
+    enabled: bool = False
+    maximum_active_instruments: int = 5
+    maximum_polyphony: int = 24
+    minimum_dwell_phrases: int = 2
+    hysteresis: float = 0.18
+    minimum_confidence: float = 0.2
+    minimum_quality: float = 0.2
+    maximum_dimension_age_seconds: float = 10.0
+    allowed_families: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ConfigurationError("orchestration.enabled precisa ser booleano.")
+        integer_ranges = {
+            "maximum_active_instruments": (1, 12),
+            "maximum_polyphony": (1, 128),
+            "minimum_dwell_phrases": (1, 32),
+        }
+        for name, (minimum, maximum) in integer_ranges.items():
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not minimum <= value <= maximum
+            ):
+                raise ConfigurationError(
+                    f"orchestration.{name} deve estar entre {minimum} e {maximum}."
+                )
+        for name in ("hysteresis", "minimum_confidence", "minimum_quality"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not 0.0 <= value <= 1.0
+            ):
+                raise ConfigurationError(f"orchestration.{name} deve estar entre 0 e 1.")
+        if (
+            isinstance(self.maximum_dimension_age_seconds, bool)
+            or not isinstance(self.maximum_dimension_age_seconds, (int, float))
+            or not math.isfinite(self.maximum_dimension_age_seconds)
+            or not 0.1 <= self.maximum_dimension_age_seconds <= 3600
+        ):
+            raise ConfigurationError("orchestration.maximum_dimension_age_seconds inválido.")
+        if not isinstance(self.allowed_families, tuple) or any(
+            not isinstance(name, str) or not name.strip() for name in self.allowed_families
+        ):
+            raise ConfigurationError("allowed_families precisa ser uma tupla de nomes.")
+        allowed = {
+            "Piano",
+            "Chromatic Percussion",
+            "Organ",
+            "Guitar",
+            "Bass",
+            "Strings",
+            "Ensemble",
+            "Brass",
+            "Reed",
+            "Pipe",
+            "Synth Lead",
+            "Synth Pad",
+            "Synth Effects",
+            "Ethnic",
+            "Percussive",
+            "Sound Effects",
+        }
+        normalized = tuple(dict.fromkeys(name.strip() for name in self.allowed_families))
+        if any(name not in allowed for name in normalized):
+            raise ConfigurationError("allowed_families contém uma família GM desconhecida.")
+        object.__setattr__(self, "allowed_families", normalized)
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     host: str = "127.0.0.1"
     port: int = 8321
@@ -405,6 +481,7 @@ class AppConfig:
     telemetry_platform: TelemetryPlatformOptions = TelemetryPlatformOptions()
     musical_mapping: MusicalMappingConfig = MusicalMappingConfig()
     composition: CompositionConfig = CompositionConfig()
+    orchestration: OrchestrationConfig = OrchestrationConfig()
     logging_level: str = "INFO"
     music: MusicConfig = MusicConfig()
     resource_root: Path = Path(__file__).resolve().parent
@@ -474,6 +551,12 @@ class AppConfig:
             raise ConfigurationError("musical_mapping precisa ser MusicalMappingConfig.")
         if not isinstance(self.composition, CompositionConfig):
             raise ConfigurationError("composition precisa ser CompositionConfig.")
+        if not isinstance(self.orchestration, OrchestrationConfig):
+            raise ConfigurationError("orchestration precisa ser OrchestrationConfig.")
+        if self.orchestration.enabled and self.composition.mode != "autonomous":
+            raise ConfigurationError(
+                "A orquestração avançada exige PC_MUSIC_COMPOSER_MODE=autonomous."
+            )
         allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.logging_level.upper() not in allowed_levels:
             message = "PC_MUSIC_LOG_LEVEL deve ser DEBUG, INFO, WARNING, ERROR ou CRITICAL."
@@ -546,6 +629,31 @@ class AppConfig:
                 maximum_voicings=int(values.get("PC_MUSIC_COMPOSER_MAX_VOICINGS", "4")),
                 evaluation_weights=_parse_composition_weights(
                     values.get("PC_MUSIC_COMPOSER_EVALUATION_WEIGHTS", "")
+                ),
+            )
+            family_setting = values.get("PC_MUSIC_ORCHESTRATION_ALLOWED_FAMILIES", "")
+            orchestration = OrchestrationConfig(
+                enabled=_parse_bool(
+                    values.get("PC_MUSIC_ORCHESTRATION_ENABLED", "false"),
+                    "PC_MUSIC_ORCHESTRATION_ENABLED",
+                ),
+                maximum_active_instruments=int(
+                    values.get("PC_MUSIC_ORCHESTRATION_MAX_INSTRUMENTS", "5")
+                ),
+                maximum_polyphony=int(values.get("PC_MUSIC_ORCHESTRATION_MAX_POLYPHONY", "24")),
+                minimum_dwell_phrases=int(
+                    values.get("PC_MUSIC_ORCHESTRATION_MIN_DWELL_PHRASES", "2")
+                ),
+                hysteresis=float(values.get("PC_MUSIC_ORCHESTRATION_HYSTERESIS", "0.18")),
+                minimum_confidence=float(
+                    values.get("PC_MUSIC_ORCHESTRATION_MIN_CONFIDENCE", "0.2")
+                ),
+                minimum_quality=float(values.get("PC_MUSIC_ORCHESTRATION_MIN_QUALITY", "0.2")),
+                maximum_dimension_age_seconds=float(
+                    values.get("PC_MUSIC_ORCHESTRATION_MAX_DIMENSION_AGE", "10")
+                ),
+                allowed_families=tuple(
+                    name.strip() for name in family_setting.split(",") if name.strip()
                 ),
             )
             telemetry_names = {
@@ -703,6 +811,7 @@ class AppConfig:
             telemetry_platform=telemetry_platform,
             musical_mapping=musical_mapping,
             composition=composition,
+            orchestration=orchestration,
             logging_level=values.get("PC_MUSIC_LOG_LEVEL", "INFO").strip().upper(),
             music=MusicConfig(bpm=bpm),
             resource_root=root,

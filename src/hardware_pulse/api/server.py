@@ -96,6 +96,14 @@ def create_app(
                 if sequencer is not None:
                     result["sequencer"] = asdict(sequencer.snapshot())
             if active_composer is not None:
+                try:
+                    orchestration_snapshot = object.__getattribute__(
+                        active_composer, "get_orchestration_snapshot"
+                    )
+                except AttributeError:
+                    orchestration_snapshot = None
+                if callable(orchestration_snapshot):
+                    result["orchestration"] = orchestration_snapshot()
                 get_composition_snapshot = getattr(active_composer, "get_state_snapshot", None)
                 if get_composition_snapshot is None:
                     raise TypeError("O compositor não oferece snapshot coerente do estado.")
@@ -123,32 +131,102 @@ def create_app(
                 detail="Estado do sistema temporariamente indisponível.",
             ) from exc
 
+    def require_local_control_request(request: Request) -> None:
+        client_host = None if request.client is None else request.client.host
+        try:
+            client_is_loopback = ipaddress.ip_address(client_host).is_loopback
+        except (TypeError, ValueError):
+            client_is_loopback = client_host == "localhost"
+        if not client_is_loopback:
+            raise HTTPException(status_code=403, detail="Controle disponível somente localmente.")
+        origin = request.headers.get("origin")
+        if origin:
+            parsed = urlparse(origin)
+            try:
+                origin_is_loopback = (
+                    parsed.hostname == "localhost"
+                    or ipaddress.ip_address(parsed.hostname).is_loopback
+                )
+            except (TypeError, ValueError):
+                origin_is_loopback = False
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not origin_is_loopback
+                or parsed.netloc.lower() != request.url.netloc.lower()
+            ):
+                raise HTTPException(status_code=403, detail="Origem de controle inválida.")
+
+    if settings.orchestration.enabled:
+
+        def require_orchestration() -> Any:
+            snapshot = getattr(app.state.composer, "get_orchestration_snapshot", None)
+            if not callable(snapshot):
+                raise HTTPException(status_code=503, detail="Orquestração não inicializada.")
+            return app.state.composer
+
+        @app.get("/api/orchestration")
+        async def get_orchestration(request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            composer = require_orchestration()
+            return composer.get_orchestration_snapshot()
+
+        @app.put("/api/orchestration/roles/{role}/mute")
+        async def set_orchestration_role_mute(role: str, request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            composer = require_orchestration()
+            body = await request.json()
+            muted = body.get("muted") if isinstance(body, dict) else None
+            setter = getattr(composer, "set_role_muted", None)
+            if role not in {"keys", "pad", "bass", "lead", "drums"}:
+                raise HTTPException(status_code=404, detail="Papel musical desconhecido.")
+            if not isinstance(muted, bool) or not callable(setter):
+                raise HTTPException(status_code=422, detail="Informe muted como booleano.")
+            try:
+                setter(role, muted)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return {"role": role, "muted": muted}
+
+        @app.put("/api/orchestration/solo")
+        async def set_orchestration_solo(request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            composer = require_orchestration()
+            body = await request.json()
+            role = body.get("role") if isinstance(body, dict) else None
+            setter = getattr(composer, "set_solo", None)
+            if role is not None and role not in {"keys", "pad", "bass", "lead", "drums"}:
+                raise HTTPException(status_code=422, detail="Papel musical desconhecido.")
+            if not callable(setter):
+                raise HTTPException(status_code=503, detail="Solo não disponível.")
+            setter(role)
+            return {"solo": role}
+
+        @app.put("/api/orchestration/roles/{role}/mix")
+        async def set_orchestration_role_mix(role: str, request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            composer = require_orchestration()
+            body = await request.json()
+            if role not in {"keys", "pad", "bass", "lead", "drums"} or not isinstance(body, dict):
+                raise HTTPException(status_code=422, detail="Papel ou corpo inválido.")
+            volume = body.get("volume")
+            pan = body.get("pan")
+            if volume is not None and (isinstance(volume, bool) or not isinstance(volume, int)):
+                raise HTTPException(status_code=422, detail="volume deve ser inteiro 0..127.")
+            if pan is not None and (isinstance(pan, bool) or not isinstance(pan, int)):
+                raise HTTPException(status_code=422, detail="pan deve ser inteiro 0..127.")
+            setter = getattr(composer, "set_role_mix", None)
+            if not callable(setter):
+                raise HTTPException(status_code=503, detail="Mixagem por papel não disponível.")
+            try:
+                setter(role, volume=volume, pan=pan)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return {"role": role, "volume": volume, "pan": pan}
+
     if settings.audio_diagnostics_enabled:
 
         def require_local_diagnostic_request(request: Request) -> None:
-            client_host = None if request.client is None else request.client.host
-            try:
-                client_is_loopback = ipaddress.ip_address(client_host).is_loopback
-            except (TypeError, ValueError):
-                client_is_loopback = client_host == "localhost"
-            if not client_is_loopback:
-                raise HTTPException(status_code=403, detail="Controle diagnóstico é local.")
-            origin = request.headers.get("origin")
-            if origin:
-                parsed = urlparse(origin)
-                host = parsed.hostname
-                try:
-                    origin_is_loopback = (
-                        host == "localhost" or ipaddress.ip_address(host).is_loopback
-                    )
-                except (TypeError, ValueError):
-                    origin_is_loopback = False
-                if (
-                    parsed.scheme not in {"http", "https"}
-                    or not origin_is_loopback
-                    or parsed.netloc.lower() != request.url.netloc.lower()
-                ):
-                    raise HTTPException(status_code=403, detail="Origem de controle inválida.")
+            require_local_control_request(request)
 
         @app.get("/api/audio/diagnostics")
         async def get_audio_diagnostics(request: Request) -> dict[str, Any]:
@@ -166,7 +244,9 @@ def create_app(
             require_local_diagnostic_request(request)
             body = await request.json()
             muted = body.get("muted") if isinstance(body, dict) else None
-            setter = getattr(app.state.engine, "set_role_muted", None)
+            setter = getattr(app.state.composer, "set_role_muted", None)
+            if not callable(setter):
+                setter = getattr(app.state.engine, "set_role_muted", None)
             if not callable(setter):
                 raise HTTPException(status_code=503, detail="Backend não oferece mute por papel.")
             if instrument not in {"keys", "pad", "bass", "lead", "drums"}:

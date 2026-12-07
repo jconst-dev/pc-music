@@ -730,3 +730,161 @@ Não foram usados valores de telemetria simulados, sinais de benchmark no runtim
 ### Complemento da avaliação auditiva e Fase 8.1
 
 Após esse registro, o usuário informou continuidade sem cortes perceptíveis, qualidade razoável, repetição musical muito alta e estalos/distorções frequentes. Essa avaliação é preservada e analisada em [audio-diagnostics-phase-8-1.md](audio-diagnostics-phase-8-1.md), junto com os limites de causalidade e o novo modo de diagnóstico. Os dados da sessão original não foram reescritos nem usados para fabricar estatísticas de eventos que não foram capturados.
+
+---
+
+## Fase 9 — validação da orquestração
+
+**Data:** 2026-12-07. **Branch:** `feat/advanced-orchestration`. **Ambiente:** WSL2 Linux x86-64, CPython 3.12.3.
+**Estado:** sessão integrada headless concluída; ainda não substitui validação de áudio nativo.
+
+### Verificações concluídas nesta revisão
+
+- `.venv/bin/pytest -q`: **486 passed, 1 skipped**. O único skip é a rota de teste
+  que cria socket loopback; o sandbox retorna `Operation not permitted`. Há um
+  `DeprecationWarning` transitivo de `opentelemetry._logs` no FastAPI instalado.
+- `/tmp/pcmusic-uv/bin/uv lock --check`: aprovado (`uv 0.13.13`).
+- `uv sync --locked`: aprovado; removeu temporariamente os seis extras de áudio.
+- `uv sync --locked --extra audio`: aprovado e restaurou NumPy 2.5.5,
+  Pedalboard 0.9.26, pyFluidSynth 1.4.0, sounddevice 0.5.6, cffi 2.1.1 e
+  pycparser 3.12 conforme o lock. Como cache e ambiente estavam em filesystems
+  diferentes, o `uv` usou cópia integral após falhar o hardlink.
+- `.venv/bin/ruff check src tests tools`: aprovado.
+- `.venv/bin/ruff format --check` nos arquivos Python alterados da Fase 9:
+  aprovado, 22 arquivos já formatados.
+- `.venv/bin/python -m compileall -q src tools`: aprovado.
+- `git diff --check`: aprovado.
+- Não foi adicionado ou alterado pacote em `pyproject.toml`/`uv.lock`.
+
+FluidSynth, bibliotecas nativas FluidSynth/PortAudio, SoundFont e dispositivo
+real não estão disponíveis neste shell. Nenhum deles foi executado. O Node do
+Windows foi identificado em `/mnt/c/Program Files/nodejs/node.exe`, mas a
+execução via WSL falhou com `UtilBindVsockAnyPort: socket failed`; não havia
+parser JavaScript Python instalado. A sintaxe JS e as interações da interface
+ficam pendentes para Windows/browser nativo.
+
+### Comparação objetiva controlada em WSL2
+
+Um smoke benchmark de aproximadamente 1 s usou snapshot real do
+`TelemetrySampler`/`MusicalTelemetryMapper` do WSL2, seed 2026 e os mesmos eventos
+de origem para a formação legada e para a camada avançada. O aquecimento durou
+0,827 s e o comparador encontrou seis dimensões aceitas: `dynamics`, `energy`,
+`rhythmic_density`, `syncopation`, `tension` e `transition_pressure`. As
+atribuições escolhidas foram Lead GM 70/Bassoon, Keys GM 19/Church Organ, Bass
+GM 36/Slap Bass 1, Pad GM 94/Pad 7 (halo) e percussão no canal 10. Todos os
+presets aparecem como não verificados pelo SoundFont deste host.
+
+| Medida da frase controlada | Formação legada | Orquestração |
+|---|---:|---:|
+| Eventos de origem / emitidos | 28 | 27 |
+| Keys | 16 | 15 |
+| Bass | 8 | 8 |
+| Pad | 4 | 4 |
+| Índices de programas observados | 4/35/89 legados | 19/36/94 selecionados |
+| Dimensões usadas pelo seletor | — | 6 |
+| Eventos descartados | — | 1 retrigger próximo do mesmo pitch |
+| Descartes por polifonia global/perfil | — | 0 / 0 |
+
+O resultado incluiu 11 pitches MIDI distintos em Keys após ajuste de tessitura,
+quatro em Bass e três em Pad. O único evento rejeitado foi um retrigger de Keys
+do mesmo pitch em intervalo abaixo do perfil; a intenção musical desse evento
+precisa de avaliação auditiva. Os nomes GM solicitados não são presets
+confirmados em SoundFont. O smoke benchmark não reproduz áudio nem avalia
+qualidade musical.
+
+#### Sessão integrada headless de 30 minutos
+
+Concluída em `/tmp/phase9-integrated-30min-complete.jsonl`, com 180 checkpoints
+sincronizados a cada 10 s, além dos registros de início, comparação controlada e
+encerramento. A duração observada foi **1.800,99 s** e `target_reached=true`. O
+processo utilizou coletores reais do escopo WSL2, composição autônoma,
+orquestração, sequenciador e scheduler. O sink silencioso contou eventos e não
+abriu FluidSynth, DSP, PortAudio ou dispositivo; não houve áudio audível nem
+avaliação humana.
+
+| Medida integrada | Resultado observado | Limite |
+|---|---:|---|
+| Passos agendados / ignorados | 9.547 / 0 | Sessão headless, relógio monotônico |
+| Eventos note-on / note-off | 1.803 / 1.803 | 4 note-ons tardios foram descartados |
+| Atraso p95 / máximo de despacho | 6,40 ms / 129,80 ms | O máximo superou o ritmo de um passo; sem áudio não mede estalo audível |
+| Estado ao fim | 0 notas ativas, 0 pendentes | 1 note-off foi forçado no encerramento para liberar voz ativa |
+| Falhas do compositor / sequenciador | 0 / nenhuma | Nenhum erro registrado |
+| Polifonia máxima observada no sink | 6 notas | Limite configurado de 24; não é polifonia do sintetizador |
+| Planejamento p50 / p95 / p99 / máximo | 0,924 / 1,436 / 2,533 / 3,758 ms | 151 amostras reportadas |
+| Candidatos avaliados / operações | 13.462 / 20.096 | Totais do motor nesta sessão |
+| CPU do processo, média / p95 / máximo | 12,78% / 15,39% / 15,90% de um núcleo | Amostragem do processo, não custo de áudio em tempo real |
+| RSS, inicial / média / máximo | 25.821.184 / 47.990.556 / 48.889.856 bytes | Cresceu durante o aquecimento e permaneceu estável no trecho final |
+| Threads do processo | 16 em todos os checkpoints | Observação no WSL2 |
+
+Foram registradas 1.803 notas: Lead 1.755, Drums 24, Keys 12, Bass 8 e Pad 4;
+18 pitches distintos para Lead, 398 repetições consecutivas e sequência máxima
+de 7 pitches iguais. O relatório contém também intervalos, durações e
+velocities. O compositor chegou à frase 149; nos snapshots amostrados, foram
+observados graus de acorde 1, 2, 4, 5, 6 e 7 e 11 rótulos de transformação de
+motivo. O último snapshot mostrava a sequência de pitches `[67, 64, 64, 64]`,
+intervalos `[-3, 0, 0]`, durações de 4 passos e quatro transformações recentes
+`repeat`. Os snapshots de motivos se sobrepõem e não equivalem a uma contagem
+exata de motivos únicos durante toda a sessão.
+
+A seleção terminou em Solo. Dos 180 checkpoints, 177 registraram Solo, 2 uma
+formação de cinco papéis e 1 uma formação vazia durante o início, antes do
+aquecimento. A dimensão `texture_density` ficou baixa no WSL2; isso não demonstra
+resposta auditivamente perceptível nem comportamento sob carga pesada. A camada
+acumulou 2.967 eventos descartados pelos limites. Os contadores específicos
+registraram zero descartes por polifonia, espaçamento ou retrigger de percussão
+e 4 duplicatas simultâneas de channel/pitch.
+
+Após o aquecimento, as dimensões musicais aceitas incluíram energia, dinâmica,
+densidades rítmica e textural, síncope, tensão, complexidade harmônica,
+estabilidade e pressão de transição. CPU, memória, processo, sistema, rede,
+`linux_diskstats`, `linux_pressure`, capacidade e I/O de armazenamento estavam
+disponíveis pelo ambiente convidado. GPU, bateria, sensores, inventário de RAM e
+Linux perf estavam indisponíveis; os backends AMD e Intel foram marcados como
+não suportados. `brightness`, `melodic_activity` e `novelty` permaneceram em
+aquecimento e não entraram no seletor. Esses contadores pertencem ao WSL2, não
+ao Windows nativo.
+
+#### Comparação controlada de eventos
+
+A comparação usou seed 2026, os mesmos 28 eventos-fonte e o mesmo snapshot real
+do mapper. O modo legado produziu 28 eventos; a camada avançada emitiu 27,
+limitando um retrigger próximo do mesmo pitch. Não houve descarte por polifonia.
+Ela escolheu índices GM 70 (Bassoon) para Lead, 19 (Church Organ) para Keys, 36
+(Slap Bass 1) para Bass, 94 (Pad 7/halo) para Pad e canal GM 10 para percussão.
+Na frase, houve 11 pitches distintos em Keys, 4 em Bass e 3 em Pad. Todos os
+programas aparecem como catalogados, porém não verificados por SoundFont; não
+são evidência de presets efetivamente carregados ou de som.
+
+O JSONL guarda acordes, objetivos, motivos, formações, dimensões, scheduler,
+eventos e recursos. O note-off forçado no encerramento foi seguido por zero
+notas ativas e zero itens pendentes; o estado foi liberado, embora o encerramento
+não tenha sido totalmente natural.
+
+Tentativas preparatórias anteriores foram encerradas para completar os diagnósticos
+de limite de retrigger de percussão e as estatísticas de acordes/motivos. Os arquivos
+parciais `/tmp/phase9-integrated-30min.jsonl` (checkpoints até 160,58 s) e
+`/tmp/phase9-integrated-30min-final.jsonl` (checkpoints até 20,9 s) não têm
+`session_end` e não contam como o benchmark de 30 minutos. A sessão registrada
+acima usa a implementação e o formato de relatório finais.
+
+### Critérios de aceite da Fase 9
+
+| Critério | Situação nesta revisão |
+|---|---|
+| Catálogo GM 0–127 e catálogo separado de percussão 35–81 | Implementado e coberto pelos testes; disponibilidade real depende do SoundFont |
+| Perfis tipados para os 128 programas | Implementados como heurísticas de família/programa, não como medições acústicas |
+| Seleção procedural e uso de telemetria elegível | Exercitados com dados reais do WSL2; resposta sob cargas reais variadas e percepção auditiva pendentes |
+| Formações dinâmicas e novos papéis | Parcial: seleciona entre as cinco fontes existentes; não gera contramelodias ou linhas independentes adicionais |
+| Gerenciamento seguro de canais e programas | Coberto por testes/headless; seleção efetiva de preset e CC ainda requer FluidSynth/SoundFont nativos |
+| Vozes, contraponto e redução de cruzamentos | Parcial: ajuste de tessitura/voice leading e contadores; não gera contraponto; o comparativo controlado manteve 2 cruzamentos |
+| Articulação, expressão e mixagem | Parcial: duração, velocity e CC por canal; gestos avançados e DSP/stems por papel não implementados |
+| Compatibilidade com o compositor anterior e modo opt-in | Atendido pelos testes; feature permanece desligada por padrão |
+| API e dashboard de diagnóstico | Rotas cobertas pela suíte; sintaxe/interação JavaScript pendente de navegador nativo |
+| Testes automatizados e benchmark objetivo | 486 passaram, 1 skip ambiental; smoke controlado e sessão integrada headless de 30 min concluídos |
+| Sessão sem atrasos | Não atendido: 4 note-ons tardios descartados, máximo 129,80 ms; áudio real não foi exercitado |
+| Validação nativa e auditiva | Bloqueada neste WSL2; deve ocorrer em Windows nativo e as pendências históricas permanecem na Fase 14 |
+
+Assim, a implementação de software e a sessão headless estão documentadas, mas
+**o aceite integral da Fase 9 permanece pendente** de revisão humana, validação
+nativa e decisão sobre a expansão real dos papéis musicais. Nenhuma Fase 10 foi
+iniciada.

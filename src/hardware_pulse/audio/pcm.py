@@ -132,6 +132,7 @@ class AudioSynthCommand:
         "note_off",
         "control_change",
         "channel_mute",
+        "channel_controls",
         "program_select",
         "all_notes_off",
         "shutdown",
@@ -145,6 +146,9 @@ class AudioSynthCommand:
     value: int | None = None
     program: int | None = None
     bank: int | None = None
+    instrument_id: str | None = None
+    pan: int | None = None
+    expression: int | None = None
     event_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -153,6 +157,7 @@ class AudioSynthCommand:
             "note_off",
             "control_change",
             "channel_mute",
+            "channel_controls",
             "program_select",
             "all_notes_off",
             "shutdown",
@@ -169,7 +174,12 @@ class AudioSynthCommand:
             ):
                 raise ValueError(f"{name} precisa ser finito e não negativo.")
         if self.kind in {
-            "note_on", "note_off", "control_change", "channel_mute", "program_select"
+            "note_on",
+            "note_off",
+            "control_change",
+            "channel_mute",
+            "channel_controls",
+            "program_select",
         }:
             self._validate_range("channel", self.channel, 0, 15)
         if self.kind in {"note_on", "note_off"}:
@@ -184,6 +194,17 @@ class AudioSynthCommand:
         if self.kind == "program_select":
             self._validate_range("program", self.program, 0, 127)
             self._validate_range("bank", self.bank, 0, 16_383)
+            if self.instrument_id is not None and (
+                not isinstance(self.instrument_id, str) or not self.instrument_id
+            ):
+                raise ValueError("instrument_id deve ser texto não vazio quando fornecido.")
+        if self.kind == "note_on" and self.program is not None:
+            self._validate_range("program", self.program, 0, 127)
+            self._validate_range("bank", self.bank, 0, 16_383)
+        if self.kind == "channel_controls":
+            self._validate_range("value", self.value, 0, 127)
+            self._validate_range("pan", self.pan, 0, 127)
+            self._validate_range("expression", self.expression, 0, 127)
         if self.event_id is not None and (
             not isinstance(self.event_id, str) or not self.event_id.strip()
         ):

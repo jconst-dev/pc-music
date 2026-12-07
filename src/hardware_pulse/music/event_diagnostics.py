@@ -31,6 +31,7 @@ class MusicalEventDiagnostics:
         if phrase_steps < 1 or history_phrases < 1:
             raise ValueError("Os limites de histórico musical devem ser positivos.")
         self.phrase_steps = phrase_steps
+        self.history_phrases = history_phrases
         self._lock = threading.RLock()
         self._counts = Counter()
         self._pitch_counts = {name: Counter() for name in CHANNEL_FOR_INSTRUMENT}
@@ -66,6 +67,7 @@ class MusicalEventDiagnostics:
         self._current_phrase_index: int | None = None
         self._observed_steps = 0
         self._empty_steps = 0
+        self._role_event_counts = Counter()
 
     def observe(
         self,
@@ -96,8 +98,17 @@ class MusicalEventDiagnostics:
 
             for event in materialized:
                 name = event.instrument
+                if name not in self._pitch_counts:
+                    self._pitch_counts[name] = Counter()
+                    self._duration_values[name] = deque(maxlen=16_384)
+                    self._velocity_values[name] = deque(maxlen=16_384)
+                    self._interval_counts[name] = Counter()
+                    self._phrase_history[name] = deque(maxlen=self.history_phrases)
+                    self._phrase_counts[name] = Counter()
+                    self._phrase_tokens[name] = []
                 self._counts["events"] += 1
                 self._counts[f"events:{name}"] += 1
+                self._role_event_counts[str(event.role or name)] += 1
                 self._pitch_counts[name][event.pitch] += 1
                 self._duration_values[name].append(float(event.duration_beats))
                 self._velocity_values[name].append(float(event.velocity))
@@ -206,7 +217,7 @@ class MusicalEventDiagnostics:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             instruments: dict[str, Any] = {}
-            for name in CHANNEL_FOR_INSTRUMENT:
+            for name in sorted(set(CHANNEL_FOR_INSTRUMENT) | set(self._pitch_counts)):
                 intervals = self._interval_counts[name]
                 durations = list(self._duration_values[name])
                 velocities = list(self._velocity_values[name])
@@ -247,6 +258,7 @@ class MusicalEventDiagnostics:
                 "steps_observed": self._observed_steps,
                 "empty_steps": self._empty_steps,
                 "instruments": instruments,
+                "roles": dict(self._role_event_counts),
                 "chords": {
                     "distinct": len(self._chords),
                     "distribution": dict(self._chords),

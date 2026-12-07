@@ -16,6 +16,7 @@ from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.music.composition import AutonomousComposerEngine
 from hardware_pulse.music.event_diagnostics import MusicalEventDiagnostics
 from hardware_pulse.music.lead_event_capture import LeadEventCapture
+from hardware_pulse.music.orchestration import OrchestratedComposerEngine, OrchestrationEngine
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
 from hardware_pulse.telemetry.musical_mapping import DIMENSIONS, MusicalTelemetryMapper
@@ -137,6 +138,15 @@ class ApplicationRuntime:
         self.monitor = monitor
         self.composer = composer
         self.audio = audio
+        orchestration = getattr(composer, "orchestration", None)
+        if orchestration is not None:
+            orchestration.set_audio_callbacks(
+                controls=getattr(audio, "set_channel_controls", None),
+                mute=getattr(audio, "set_channel_muted", None),
+            )
+            program_observer = getattr(audio, "set_orchestration_program_observer", None)
+            if callable(program_observer):
+                program_observer(orchestration.set_actual_program)
         self.event_diagnostics = (
             MusicalEventDiagnostics() if config.audio_diagnostics_enabled else None
         )
@@ -423,7 +433,16 @@ def main(config: AppConfig | None = None) -> None:
 
     try:
         if settings.composition.mode == "autonomous":
-            composer = AutonomousComposerEngine(settings.music, settings.composition)
+            autonomous_composer = AutonomousComposerEngine(settings.music, settings.composition)
+            if settings.orchestration.enabled:
+                orchestration = OrchestrationEngine(
+                    settings.orchestration,
+                    seed=settings.composition.seed,
+                    bpm=settings.music.bpm,
+                )
+                composer = OrchestratedComposerEngine(autonomous_composer, orchestration)
+            else:
+                composer = autonomous_composer
         else:
             composer = ComposerEngine(
                 settings.music,
