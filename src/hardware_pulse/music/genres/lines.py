@@ -477,7 +477,11 @@ def compose_melody(
     previous_motif: Motif | None,
     *,
     candidates: int = 4,
+    themes: tuple = (),
 ) -> tuple[list[LineNote], Motif, dict[str, object]]:
+    if themes:
+        # A structural plan states a theme: its cell drives the motif identity.
+        previous_motif = themes[0].motif
     onsets, inherited = melody_rhythm(frame, previous_motif)
     motif_for_pitches = previous_motif if inherited != "new" else None
     transformation = "new"
@@ -501,6 +505,12 @@ def compose_melody(
         melodies[evaluation.candidate] = notes
     chosen = select_ranked(tuple(evaluated), frame.rng)
     notes = melodies[chosen.candidate]
+    theme_info: list[dict[str, object]] = []
+    for placement in themes:
+        notes, info = place_theme(frame, notes, placement, register, previous_pitch)
+        theme_info.append(info)
+    if themes:
+        transformation = themes[0].motif.transformation
     first_bar = [n for n in notes if n.tick < frame.meter.bar_ticks]
     motif = Motif(
         tuple(n.tick for n in first_bar),
@@ -517,8 +527,104 @@ def compose_melody(
             "score": round(chosen.score, 4),
             "motif_transformation": transformation,
             "components": dict(chosen.components),
+            "themes": theme_info,
         },
     )
+
+
+def place_theme(
+    frame: PhraseFrame,
+    notes: list[LineNote],
+    placement,
+    register: tuple[int, int],
+    previous_pitch: int | None,
+    role: str = "melody",
+) -> tuple[list[LineNote], dict[str, object]]:
+    """Replace one bar of ``notes`` with a literal statement of a thematic cell.
+
+    Pitches follow the cell's intervals from an anchor chord tone; diatonic cells
+    are snapped to the current scale (chromatic cells keep exact intervals). The
+    whole statement is moved by octaves to fit the register, never reshaped.
+    """
+    meter = frame.meter
+    bar = placement.bar
+    motif = placement.motif
+    start = bar * meter.bar_ticks
+    end = start + meter.bar_ticks
+    if bar >= frame.measures or not motif.onsets:
+        return notes, {"label": placement.label, "bar": bar, "placed": False}
+    onsets = [tick for tick in motif.onsets if 0 <= tick < meter.bar_ticks]
+    slot = frame.slot_at(start)
+    before = [n for n in notes if n.tick < start]
+    reference = (
+        before[-1].pitch
+        if before
+        else previous_pitch
+        if previous_pitch is not None
+        else (register[0] + register[1]) // 2
+    )
+    anchor = place(slot.chord.root_pc, register, reference)
+    options = _chord_pitches(slot.chord, register)
+    if options:
+        anchor = min(options, key=lambda pitch: (abs(pitch - reference), pitch))
+    scale_pcs = set(frame.scale_pcs())
+    degree_shift = getattr(placement, "degree_shift", 0)
+    if degree_shift:
+        scale = _scale_pitches(frame, (register[0] - 12, register[1] + 12))
+        nearest = min(range(len(scale)), key=lambda i: abs(scale[i] - anchor))
+        anchor = scale[max(0, min(len(scale) - 1, nearest + degree_shift))]
+    anchor += getattr(placement, "semitone_shift", 0) + 12 * getattr(placement, "octave_shift", 0)
+    pitches = [anchor]
+    for interval in motif.intervals[: max(0, len(onsets) - 1)]:
+        candidate = pitches[-1] + interval
+        chromatic = placement.chromatic or getattr(placement, "semitone_shift", 0)
+        if not chromatic and candidate % 12 not in scale_pcs:
+            direction = 1 if interval >= 0 else -1
+            for shift in (direction, -direction):
+                if (candidate + shift) % 12 in scale_pcs:
+                    candidate += shift
+                    break
+        pitches.append(candidate)
+    slack = 7 if getattr(placement, "octave_shift", 0) else 2
+    while max(pitches) > register[1] + slack:
+        pitches = [p - 12 for p in pitches]
+    while min(pitches) < register[0] - slack:
+        pitches = [p + 12 for p in pitches]
+    placed: list[LineNote] = []
+    for index, (tick, pitch) in enumerate(zip(onsets, pitches)):
+        following = onsets[index + 1] if index + 1 < len(onsets) else meter.bar_ticks
+        placed.append(
+            LineNote(
+                role,
+                start + tick,
+                max(60, following - tick - 10),
+                pitch,
+                notes[0].velocity if notes and role != "melody" else 0,
+                "legato" if role != "melody" else "normal",
+                tone=f"theme_{placement.label}",
+            )
+        )
+    kept = [n for n in notes if not start <= n.tick < end]
+    result = sorted(kept + placed, key=lambda n: n.tick)
+    # Keep the previous bar from sustaining across the statement.
+    trimmed = []
+    for note in result:
+        if note.tick < start < note.end:
+            note = replace(note, duration=max(30, start - note.tick))
+        trimmed.append(note)
+    frame.count("theme_statements")
+    realized = Motif(
+        tuple(n.tick - start for n in placed),
+        tuple(b.pitch - a.pitch for a, b in zip(placed, placed[1:])),
+        motif.transformation,
+    )
+    return trimmed, {
+        "label": placement.label,
+        "bar": bar,
+        "placed": True,
+        "transformation": motif.transformation,
+        "realized": realized,
+    }
 
 
 # --------------------------------------------------------------------------- voicings
@@ -990,6 +1096,68 @@ def compose_bass(
 
 
 # --------------------------------------------------------------------------- counterlines
+
+
+def compose_imitation(
+    frame: PhraseFrame,
+    spec: RoleSpec,
+    melody: list[LineNote],
+    *,
+    delay_bars: int = 1,
+    interval: int = -12,
+) -> list[LineNote]:
+    """Imitative entry: the counterline answers the melody a bar later.
+
+    Each imitated pitch is shifted by ``interval`` (default an octave below),
+    snapped to the scale, kept in register, and rejected when it would create a
+    parallel fifth/octave or a unison collision with the sounding melody.
+    Only bounded imitation is claimed; this is not a canon or fugue generator.
+    """
+    meter = frame.meter
+    delay = max(1, delay_bars) * meter.bar_ticks
+    register = spec.register
+    scale_pcs = set(frame.scale_pcs())
+    notes: list[LineNote] = []
+    previous: tuple[int, int] | None = None  # (melody pitch, counter pitch)
+    by_time = sorted(melody, key=lambda n: n.tick)
+    for source in by_time:
+        tick = source.tick + delay
+        if tick >= frame.total_ticks:
+            break
+        pitch = source.pitch + interval
+        if pitch % 12 not in scale_pcs:
+            pitch += -1 if (pitch - 1) % 12 in scale_pcs else 1
+        while pitch > register[1]:
+            pitch -= 12
+        while pitch < register[0]:
+            pitch += 12
+        sounding = [n for n in by_time if n.tick <= tick < n.end]
+        melody_pitch = sounding[-1].pitch if sounding else None
+        if melody_pitch is not None:
+            if pitch == melody_pitch:
+                frame.count("imitation_unison_skipped")
+                continue
+            if previous is not None:
+                motion = motion_type(previous[0], previous[1], melody_pitch, pitch)
+                if motion == MotionType.PARALLEL and abs(melody_pitch - pitch) % 12 in {0, 7}:
+                    frame.count("imitation_parallel_rejected")
+                    continue
+                frame.count(f"counter_motion_{motion.value}")
+            previous = (melody_pitch, pitch)
+        duration = min(source.duration, frame.total_ticks - tick)
+        notes.append(
+            LineNote(
+                spec.role,
+                tick,
+                max(60, duration),
+                pitch,
+                _velocity(frame, 0.5, 0.45),
+                "legato",
+                "imitation",
+            )
+        )
+    frame.count("imitation_notes", len(notes))
+    return notes
 
 
 def compose_counter(frame: PhraseFrame, spec: RoleSpec, melody: list[LineNote]) -> list[LineNote]:

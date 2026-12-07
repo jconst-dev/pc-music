@@ -320,6 +320,8 @@ def plan_skeleton(
     phrase_role: str,
     rng: random.Random,
     candidates: int = 6,
+    cadence: str | None = None,
+    start_degree: int | None = None,
 ) -> tuple[tuple[HarmonySlot, ...], dict[str, object]]:
     """Evaluate bounded functional skeletons and decorate the winner."""
     names, weights = zip(*language.chords_per_bar)
@@ -329,14 +331,17 @@ def plan_skeleton(
     cadence_names, cadence_weights = zip(*language.cadences)
     evaluated = []
     walks: dict[str, tuple[tuple[int, ...], str]] = {}
+    forced_cadence = cadence
     for index in range(candidates):
         cadence = rng.choices(cadence_names, weights=cadence_weights, k=1)[0]
         if phrase_role == "antecedent" and "half" in cadence_names:
             cadence = "half" if rng.random() < 0.7 else cadence
         if cadence == "deceptive" and phrase_role == "antecedent":
             cadence = "authentic"
+        if forced_cadence is not None:  # structural goal from a long-form plan
+            cadence = forced_cadence
         ending = _cadence_degrees(cadence, minorish)
-        walk = _walk(language, len(boundaries), ending, rng, None)
+        walk = _walk(language, len(boundaries), ending, rng, start_degree)
         functions = [_DEGREE_FUNCTION[degree] for degree in walk]
         tension_ratio = sum(item in {"D", "PD"} for item in functions) / len(functions)
         roots = [_diatonic_base(key, degree)[0] for degree in walk]
@@ -378,6 +383,7 @@ def plan_skeleton(
     slots = list(_attach_alternatives(key, slots, language, complexity, cadence, rng))
     return tuple(slots), {
         "cadence": cadence,
+        "cadence_forced": forced_cadence is not None,
         "chords_per_bar": per_bar,
         "skeleton": walk,
         "candidates": len(evaluated),

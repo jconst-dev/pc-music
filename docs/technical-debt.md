@@ -85,3 +85,45 @@ requer avaliação auditiva humana; resultados headless não substituem essa eta
   interação no navegador não foi testada.
 - `uv` não estava disponível no PATH desta sessão WSL; comandos executados com o
   `.venv` existente (sem nova dependência; `uv.lock` não foi alterado).
+
+## Fase 11 — pendências registradas
+
+Nenhuma pendência anterior foi resolvida nesta fase. Continuam abertas:
+- estalos associados ao Lead;
+- comparação A/B dos presets;
+- validação no Windows;
+- underruns e underflows históricos;
+- latência;
+- qualidade auditiva e mixagem real;
+- presets do SoundFont;
+- vibrato e portamento;
+- pedal de sustentação, CC1, CC5, CC65, CC64 e pitch bend;
+- mute e solo das novas linhas (contracanto, arpejo, reforço, tímpano);
+- validação funcional do dashboard (só `node --check` foi executado);
+- validação das dependências com `uv` (não estava no PATH);
+- testes nativos prolongados;
+- procedência e licenças dos componentes nativos.
+
+Pendências novas ou específicas da F11:
+- **Heurísticas não calibradas por escuta:** formas, pesos de gênero, afinidades
+  tonais, curvas de tensão e dinâmica, pisos de similaridade (0,3 para
+  desenvolvimento e 0,7 para retorno) e horizontes de telemetria.
+- **Temas de um compasso:** frases-tema mais longas, antecedente e consequente
+  como unidade temática, não existem.
+- **Modulação:** a reinterpretação harmônica se limita a acordes pivô diatônicos.
+  Não há enarmonia de diminutos ou aumentados nem modulação por sequência
+  cromática longa.
+- **Contraponto:** só imitação limitada. Não há cânone, fuga ou contraponto
+  invertível, e nada disso é declarado.
+- **Rubato:** só por compasso (±1 BPM). Não existe micro-timing expressivo dentro
+  do compasso, porque o scheduler trabalha com o BPM do compasso.
+- **Troca de timbre dentro de uma composição:** só no início de seção e só para a
+  melodia. Não há crossfade de programa.
+- **Programa efetivo:** a F10/F11 não consulta o programa efetivo no FluidSynth
+  (`program_verified: False`). O allocator dinâmico da F9 não é usado.
+- **Custo de planejamento:** o planejamento por frase da F11 é mais caro que na
+  F10 (formações maiores nas seções de clímax e contracanto imitativo), e o
+  checkpoint por frase custa cerca de 1–2 ms. Os valores estão em
+  `docs/validation.md`.
+- **Pausa entre composições:** é silêncio total. Não há transição musical
+  sobreposta entre composições.

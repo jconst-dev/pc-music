@@ -503,6 +503,60 @@ class GenreConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class LongFormConfig:
+    """Opt-in Phase 11 long-form composition (requires the Phase 10 genre composer)."""
+
+    enabled: bool = False
+    form: str = "auto"
+    target_minutes: float = 6.0
+    section_min_phrases: int = 1
+    section_max_phrases: int = 6
+    allow_modulation: bool = True
+    allow_meter_change: bool = True
+    allow_genre_change: bool = True
+    maximum_roles: int = 0
+    seed: int | None = None
+    continuous: bool = False
+    new_compositions: bool = True
+    rest_bars: int = 2
+    theme_capacity: int = 12
+
+    def __post_init__(self) -> None:
+        from hardware_pulse.music.longform.forms import FormKind
+
+        for name in (
+            "enabled",
+            "allow_modulation",
+            "allow_meter_change",
+            "allow_genre_change",
+            "continuous",
+            "new_compositions",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise ConfigurationError(f"longform.{name} precisa ser booleano.")
+        if self.form != "auto" and self.form not in {kind.value for kind in FormKind}:
+            raise ConfigurationError(
+                "PC_MUSIC_LONGFORM_FORM deve ser auto ou "
+                + ", ".join(kind.value for kind in FormKind)
+                + "."
+            )
+        if not 0.5 <= self.target_minutes <= 120:
+            raise ConfigurationError("PC_MUSIC_LONGFORM_MINUTES deve estar entre 0,5 e 120.")
+        if not 1 <= self.section_min_phrases <= self.section_max_phrases <= 16:
+            raise ConfigurationError(
+                "PC_MUSIC_LONGFORM_SECTION_MIN/MAX_PHRASES devem satisfazer 1 ≤ mín ≤ máx ≤ 16."
+            )
+        if not 0 <= self.maximum_roles <= 9:
+            raise ConfigurationError("PC_MUSIC_LONGFORM_MAX_ROLES deve estar entre 0 e 9.")
+        if self.seed is not None and not 0 <= self.seed <= 2**32 - 1:
+            raise ConfigurationError("PC_MUSIC_LONGFORM_SEED deve estar entre 0 e 2^32-1.")
+        if not 0 <= self.rest_bars <= 8:
+            raise ConfigurationError("PC_MUSIC_LONGFORM_REST_BARS deve estar entre 0 e 8.")
+        if not 3 <= self.theme_capacity <= 32:
+            raise ConfigurationError("PC_MUSIC_LONGFORM_THEME_CAPACITY deve estar entre 3 e 32.")
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     host: str = "127.0.0.1"
     port: int = 8321
@@ -526,6 +580,7 @@ class AppConfig:
     composition: CompositionConfig = CompositionConfig()
     orchestration: OrchestrationConfig = OrchestrationConfig()
     genres: GenreConfig = GenreConfig()
+    longform: LongFormConfig = LongFormConfig()
     logging_level: str = "INFO"
     music: MusicConfig = MusicConfig()
     resource_root: Path = Path(__file__).resolve().parent
@@ -611,6 +666,13 @@ class AppConfig:
             raise ConfigurationError(
                 "PC_MUSIC_GENRES_ENABLED e PC_MUSIC_ORCHESTRATION_ENABLED são exclusivos: "
                 "o compositor de gêneros já atribui programas e canais."
+            )
+        if not isinstance(self.longform, LongFormConfig):
+            raise ConfigurationError("longform precisa ser LongFormConfig.")
+        if self.longform.enabled and not self.genres.enabled:
+            raise ConfigurationError(
+                "PC_MUSIC_LONGFORM_ENABLED exige PC_MUSIC_GENRES_ENABLED=true: a composição "
+                "de longo prazo dirige o compositor de gêneros da Fase 10."
             )
         allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.logging_level.upper() not in allowed_levels:
@@ -729,6 +791,27 @@ class AppConfig:
                 meter=(values.get("PC_MUSIC_GENRE_METER") or "").strip(),
                 grouping=tuple(int(item) for item in genre_grouping.split("+") if item.strip()),
                 pulse_bpm=int(values.get("PC_MUSIC_GENRE_BPM", "0")),
+            )
+            longform_seed = (values.get("PC_MUSIC_LONGFORM_SEED") or "").strip()
+
+            def flag(name: str, default: str) -> bool:
+                return _parse_bool(values.get(name, default), name)
+
+            longform = LongFormConfig(
+                enabled=flag("PC_MUSIC_LONGFORM_ENABLED", "false"),
+                form=values.get("PC_MUSIC_LONGFORM_FORM", "auto").strip().lower(),
+                target_minutes=float(values.get("PC_MUSIC_LONGFORM_MINUTES", "6")),
+                section_min_phrases=int(values.get("PC_MUSIC_LONGFORM_SECTION_MIN_PHRASES", "1")),
+                section_max_phrases=int(values.get("PC_MUSIC_LONGFORM_SECTION_MAX_PHRASES", "6")),
+                allow_modulation=flag("PC_MUSIC_LONGFORM_MODULATION", "true"),
+                allow_meter_change=flag("PC_MUSIC_LONGFORM_METER_CHANGE", "true"),
+                allow_genre_change=flag("PC_MUSIC_LONGFORM_GENRE_CHANGE", "true"),
+                maximum_roles=int(values.get("PC_MUSIC_LONGFORM_MAX_ROLES", "0")),
+                seed=int(longform_seed) if longform_seed else None,
+                continuous=flag("PC_MUSIC_LONGFORM_CONTINUOUS", "false"),
+                new_compositions=flag("PC_MUSIC_LONGFORM_NEW_COMPOSITIONS", "true"),
+                rest_bars=int(values.get("PC_MUSIC_LONGFORM_REST_BARS", "2")),
+                theme_capacity=int(values.get("PC_MUSIC_LONGFORM_THEME_CAPACITY", "12")),
             )
             telemetry_names = {
                 "cpu_seconds": "CPU",
@@ -887,6 +970,7 @@ class AppConfig:
             composition=composition,
             orchestration=orchestration,
             genres=genres,
+            longform=longform,
             logging_level=values.get("PC_MUSIC_LOG_LEVEL", "INFO").strip().upper(),
             music=MusicConfig(bpm=bpm),
             resource_root=root,

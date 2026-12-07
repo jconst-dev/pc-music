@@ -33,6 +33,7 @@ from hardware_pulse.music.genres.timing import (
     TICKS_PER_QUARTER,
     Meter,
 )
+from hardware_pulse.music.orchestration.catalog import get_program
 from hardware_pulse.music.theory import KeyContext, Note
 from hardware_pulse.telemetry.models import TelemetrySnapshot
 from hardware_pulse.telemetry.musical_mapping import MappingSnapshot
@@ -48,6 +49,15 @@ ROLE_MIX = {  # (CC7 volume, CC10 pan)
     "timpani": (92, 40),
     "drums": (100, 64),
 }
+
+
+def _program_name(index: int | None) -> str | None:
+    """Name from the shared Phase 9 GM catalogue (single source of program data)."""
+    return None if index is None else get_program(index).name
+
+
+def _program_family(index: int | None) -> str | None:
+    return None if index is None else get_program(index).family.value
 
 
 class _GenreState:
@@ -543,6 +553,8 @@ class GenreComposerEngine:
                         "strategy": spec.strategy,
                         "channel_0_based": spec.channel,
                         "program_index_0_based": phrase.programs.get(spec.role),
+                        "program_name": _program_name(phrase.programs.get(spec.role)),
+                        "program_family": _program_family(phrase.programs.get(spec.role)),
                         "program_verified": False,
                         "active": spec.role in phrase.formation.active_roles,
                     }
