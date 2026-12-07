@@ -15,8 +15,10 @@ dependencies = [
 
 [project.optional-dependencies]
 audio = [
+    "numpy>=2.2,<3",
     "pedalboard>=0.9,<1",
     "pyfluidsynth>=1.4,<2",
+    "sounddevice>=0.5.2,<1",
 ]
 telemetry-advanced = [
     "nvidia-ml-py>=13.590,<14",

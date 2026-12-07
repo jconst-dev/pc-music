@@ -264,14 +264,19 @@ class ApplicationRuntime:
         self._apply_composition_controls()
 
     def _apply_composition_controls(self) -> None:
+        mapping_snapshot = None
         if self.mapping_engine is None:
             if self.config.composition.mode != "autonomous":
                 self.composer.update_composition_state(self.monitor.get_snapshot())
-        elif self.config.composition.mode != "autonomous":
+        else:
             mapping_snapshot = self.mapping_engine.get_snapshot()
-            if mapping_snapshot is not None:
+            if mapping_snapshot is not None and self.config.composition.mode != "autonomous":
                 self.composer.apply_mapping_snapshot(mapping_snapshot)
-        self.audio.update_effects(self.composer.tension, self.composer.state)
+        update_musical_controls = getattr(self.audio, "update_musical_controls", None)
+        if mapping_snapshot is not None and callable(update_musical_controls):
+            update_musical_controls(mapping_snapshot)
+        else:
+            self.audio.update_effects(self.composer.tension, self.composer.state)
 
     def _refresh_mapping_once(self) -> None:
         if self.mapping_engine is None:

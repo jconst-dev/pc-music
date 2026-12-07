@@ -389,8 +389,13 @@ class AppConfig:
     port: int = 8321
     soundfont_path: Path | None = None
     native_library_path: Path | None = None
-    audio_device: str | None = None
+    audio_device: str | int | None = None
     audio_driver: str | None = None
+    audio_backend: str = "pcm"
+    audio_channels: int = 2
+    audio_queue_blocks: int = 4
+    audio_master_volume: float = 0.25
+    audio_effects_enabled: bool = True
     sample_rate: int = 44100
     buffer_size: int = 512
     telemetry_interval_seconds: float = 1.0
@@ -407,10 +412,41 @@ class AppConfig:
             raise ConfigurationError("PC_MUSIC_HOST não pode ser vazio.")
         if not 1 <= self.port <= 65535:
             raise ConfigurationError("PC_MUSIC_PORT deve estar entre 1 e 65535.")
+        if self.audio_device is not None and (
+            isinstance(self.audio_device, bool)
+            or not isinstance(self.audio_device, (str, int))
+            or isinstance(self.audio_device, int)
+            and self.audio_device < 0
+            or isinstance(self.audio_device, str)
+            and not self.audio_device.strip()
+        ):
+            raise ConfigurationError("PC_MUSIC_AUDIO_DEVICE deve ser nome ou índice não negativo.")
         if not 8000 <= self.sample_rate <= 192000:
             raise ConfigurationError("PC_MUSIC_SAMPLE_RATE deve estar entre 8000 e 192000 Hz.")
         if not 64 <= self.buffer_size <= 8192:
             raise ConfigurationError("PC_MUSIC_BUFFER_SIZE deve estar entre 64 e 8192 frames.")
+        if not isinstance(self.audio_backend, str) or self.audio_backend not in {
+            "pcm",
+            "disabled",
+        }:
+            raise ConfigurationError("PC_MUSIC_AUDIO_BACKEND deve ser `pcm` ou `disabled`.")
+        if self.audio_channels != 2:
+            raise ConfigurationError("PC_MUSIC_AUDIO_CHANNELS deve ser 2 (estéreo).")
+        if (
+            isinstance(self.audio_queue_blocks, bool)
+            or not isinstance(self.audio_queue_blocks, int)
+            or not 1 <= self.audio_queue_blocks <= 64
+        ):
+            raise ConfigurationError("PC_MUSIC_AUDIO_QUEUE_BLOCKS deve estar entre 1 e 64.")
+        if (
+            isinstance(self.audio_master_volume, bool)
+            or not isinstance(self.audio_master_volume, (int, float))
+            or not math.isfinite(self.audio_master_volume)
+            or not 0.0 <= self.audio_master_volume <= 0.5
+        ):
+            raise ConfigurationError("PC_MUSIC_AUDIO_MASTER_VOLUME deve estar entre 0 e 0.5.")
+        if not isinstance(self.audio_effects_enabled, bool):
+            raise ConfigurationError("PC_MUSIC_AUDIO_EFFECTS_ENABLED precisa ser booleano.")
         if (
             isinstance(self.telemetry_interval_seconds, bool)
             or not isinstance(self.telemetry_interval_seconds, (int, float))
@@ -457,6 +493,20 @@ class AppConfig:
             port = int(values.get("PC_MUSIC_PORT", "8321"))
             sample_rate = int(values.get("PC_MUSIC_SAMPLE_RATE", "44100"))
             buffer_size = int(values.get("PC_MUSIC_BUFFER_SIZE", "512"))
+            audio_backend = values.get("PC_MUSIC_AUDIO_BACKEND", "pcm").strip().lower()
+            audio_device_setting = (values.get("PC_MUSIC_AUDIO_DEVICE") or "").strip()
+            audio_device: str | int | None = (
+                int(audio_device_setting)
+                if audio_device_setting.lstrip("+-").isdecimal()
+                else audio_device_setting or None
+            )
+            audio_channels = int(values.get("PC_MUSIC_AUDIO_CHANNELS", "2"))
+            audio_queue_blocks = int(values.get("PC_MUSIC_AUDIO_QUEUE_BLOCKS", "4"))
+            audio_master_volume = float(values.get("PC_MUSIC_AUDIO_MASTER_VOLUME", "0.25"))
+            audio_effects_enabled = _parse_bool(
+                values.get("PC_MUSIC_AUDIO_EFFECTS_ENABLED", "true"),
+                "PC_MUSIC_AUDIO_EFFECTS_ENABLED",
+            )
             telemetry_interval = float(values.get("PC_MUSIC_TELEMETRY_INTERVAL", "1.0"))
             bpm = int(values.get("PC_MUSIC_BPM", "80"))
             composition = CompositionConfig(
@@ -620,8 +670,13 @@ class AppConfig:
             port=port,
             soundfont_path=_resolve_path(values.get("PC_MUSIC_SOUNDFONT"), root),
             native_library_path=_resolve_path(values.get("PC_MUSIC_NATIVE_LIBRARY_DIR"), root),
-            audio_device=(values.get("PC_MUSIC_AUDIO_DEVICE") or "").strip() or None,
+            audio_device=audio_device,
             audio_driver=(values.get("PC_MUSIC_AUDIO_DRIVER") or "").strip() or None,
+            audio_backend=audio_backend,
+            audio_channels=audio_channels,
+            audio_queue_blocks=audio_queue_blocks,
+            audio_master_volume=audio_master_volume,
+            audio_effects_enabled=audio_effects_enabled,
             sample_rate=sample_rate,
             buffer_size=buffer_size,
             telemetry_interval_seconds=telemetry_interval,

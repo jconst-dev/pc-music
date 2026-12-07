@@ -45,6 +45,17 @@ def test_non_numeric_setting_has_clear_error() -> None:
         AppConfig.from_env({"PC_MUSIC_PORT": "abc"})
 
 
+def test_audio_device_configuration_accepts_name_or_numeric_index() -> None:
+    assert AppConfig.from_env({"PC_MUSIC_AUDIO_DEVICE": "Headphones"}).audio_device == "Headphones"
+    assert AppConfig.from_env({"PC_MUSIC_AUDIO_DEVICE": "2"}).audio_device == 2
+    assert AppConfig.from_env({}).audio_device is None
+
+
+def test_audio_device_configuration_rejects_negative_index() -> None:
+    with pytest.raises(ConfigurationError):
+        AppConfig.from_env({"PC_MUSIC_AUDIO_DEVICE": "-1"})
+
+
 def test_autonomous_composer_configuration_is_explicit_and_bounded() -> None:
     config = AppConfig.from_env(
         {

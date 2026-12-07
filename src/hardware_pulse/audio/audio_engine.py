@@ -1,14 +1,31 @@
-"""Optional FluidSynth backend; native libraries load only on explicit creation."""
+"""PCM audio backend. Native modules load only after explicit backend construction."""
 
 from __future__ import annotations
 
-import importlib
 import logging
+import math
 import os
+import queue
+import threading
+import time
+from collections import deque
+from dataclasses import replace
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
+from hardware_pulse.audio.buffer import BoundedPCMBuffer
+from hardware_pulse.audio.devices import AudioDeviceState, load_sounddevice, validate_output_device
+from hardware_pulse.audio.diagnostics import AudioDiagnosticsSnapshot, timing_summary
+from hardware_pulse.audio.effects import StatefulEffects
+from hardware_pulse.audio.output import PCMOutputCallback
+from hardware_pulse.audio.pcm import (
+    AudioControls,
+    AudioFormat,
+    AudioPipelineState,
+    AudioSynthCommand,
+)
+from hardware_pulse.audio.processor import PCMProcessor
+from hardware_pulse.audio.synthesizer import FluidSynthPCM
 from hardware_pulse.config import AppConfig
 from hardware_pulse.music.events import CHANNEL_FOR_INSTRUMENT
 
@@ -22,7 +39,7 @@ class AudioInitializationError(RuntimeError):
 def add_native_library_search_path(
     path: Path | None, *, platform_name: str | None = None
 ) -> Any | None:
-    """Register a Windows DLL directory before importing the FluidSynth binding."""
+    """Register a verified Windows DLL directory before importing FluidSynth."""
     current_platform = os.name if platform_name is None else platform_name
     if current_platform != "nt" or path is None:
         return None
@@ -36,115 +53,608 @@ def add_native_library_search_path(
     try:
         return add_dll_directory(str(path))
     except OSError as exc:
-        message = f"Não foi possível registrar o diretório de DLLs {path}: {exc}"
-        raise AudioInitializationError(message) from exc
-
-
-def _load_audio_modules() -> tuple[ModuleType, ModuleType]:
-    try:
-        fluidsynth_module = importlib.import_module("fluidsynth")
-    except (ImportError, OSError) as exc:
         raise AudioInitializationError(
-            "FluidSynth indisponível. Instale o extra `audio` e a biblioteca nativa "
-            "compatível com o sistema; consulte docs/setup.md."
+            f"Não foi possível registrar o diretório de DLLs {path}: {exc}"
         ) from exc
-    try:
-        pedalboard_module = importlib.import_module("pedalboard")
-    except ImportError as exc:
-        raise AudioInitializationError(
-            "Pedalboard indisponível. Instale o extra `audio` para iniciar o backend atual."
-        ) from exc
-    return fluidsynth_module, pedalboard_module
 
 
 class AudioEngine:
-    """Preserve the existing MIDI-oriented engine behind an optional boundary."""
+    """Own FluidSynth, DSP and one output stream behind the existing MIDI contract."""
 
     def __init__(self, config: AppConfig | None = None) -> None:
         self.config = config or AppConfig.from_env()
+        self.instruments = CHANNEL_FOR_INSTRUMENT.copy()
         self.fs: Any | None = None
         self.board: Any | None = None
-        self._sfid: int | None = None
-        self._dll_directory_handle: Any | None = None
+        self._native_synth: FluidSynthPCM | None = None
+        self._effects: StatefulEffects | None = None
+        self._processor: PCMProcessor | None = None
+        self._stream: Any | None = None
+        self._producer: threading.Thread | None = None
+        self._commands: queue.Queue[AudioSynthCommand] | None = None
+        self._stop_event = threading.Event()
+        self._ready_event = threading.Event()
+        self._fade_complete_event = threading.Event()
+        self._state_lock = threading.RLock()
+        self._control_lock = threading.Lock()
         self._shutdown = False
-        self.instruments = CHANNEL_FOR_INSTRUMENT.copy()
+        self._state = (
+            AudioPipelineState.DISABLED
+            if self.config.audio_backend == "disabled"
+            else AudioPipelineState.INITIALIZING
+        )
+        self._failure: str | None = None
+        self._target_controls = AudioControls(
+            master_volume=self.config.audio_master_volume,
+            effects_enabled=self.config.audio_effects_enabled,
+        )
+        self._active_notes: set[tuple[int, int]] = set()
+        self._command_queue_overflows = 0
+        self._frames_produced = 0
+        self._clipped_samples = 0
+        self._last_peak = 0.0
+        self._last_rms = 0.0
+        self._synthesis_ms: deque[float] = deque(maxlen=4096)
+        self._dsp_ms: deque[float] = deque(maxlen=4096)
+        self._command_to_render_ms: deque[float] = deque(maxlen=4096)
+        self._pending_event_commands: deque[tuple[float, float]] = deque(maxlen=2048)
+        self._maximum_quantization_error_frames = 0
+        self._reported_latency_seconds: float | None = None
+        self._device_state: AudioDeviceState | None = None
 
+        if self.config.audio_backend == "disabled":
+            return
+        if self.config.audio_backend != "pcm":
+            raise AudioInitializationError("PC_MUSIC_AUDIO_BACKEND deve ser `pcm` ou `disabled`.")
         if self.config.soundfont_path is None:
             raise AudioInitializationError(
-                "SoundFont não configurado. Defina PC_MUSIC_SOUNDFONT com o caminho de um "
-                "arquivo SoundFont cuja licença você possa utilizar."
+                "SoundFont não configurado. Defina PC_MUSIC_SOUNDFONT para um arquivo com origem "
+                "e licença verificadas."
             )
-        soundfont = self.config.soundfont_path
-        if not soundfont.is_file():
-            raise AudioInitializationError(f"SoundFont não encontrado: {soundfont}")
 
         try:
-            self._dll_directory_handle = add_native_library_search_path(
-                self.config.native_library_path
-            )
-            fluidsynth, pedalboard = _load_audio_modules()
-            self.fs = fluidsynth.Synth(
-                samplerate=self.config.sample_rate,
-                **{"audio.period-size": self.config.buffer_size},
-            )
-            start_result = self.fs.start(
-                driver=self.config.audio_driver,
-                device=self.config.audio_device,
-            )
-            if start_result == -1:
-                raise AudioInitializationError(
-                    "FluidSynth não conseguiu inicializar o driver/dispositivo de áudio."
-                )
-
-            self._sfid = self.fs.sfload(str(soundfont))
-            if self._sfid < 0:
-                message = f"FluidSynth não conseguiu carregar o SoundFont {soundfont}."
-                raise AudioInitializationError(message)
-
-            self.fs.program_select(0, self._sfid, 0, 4)
-            self.fs.program_select(1, self._sfid, 0, 89)
-            self.fs.program_select(2, self._sfid, 0, 35)
-            self.fs.program_select(3, self._sfid, 0, 28)
-
-            self.board = pedalboard.Pedalboard(
-                [
-                    pedalboard.Compressor(threshold_db=-18, ratio=4),
-                    pedalboard.Bitcrush(bit_depth=16),
-                    pedalboard.Distortion(drive_db=3),
-                    pedalboard.LowpassFilter(cutoff_frequency_hz=2000),
-                    pedalboard.Reverb(room_size=0.75, wet_level=0.35),
-                    pedalboard.Gain(gain_db=4),
-                ]
-            )
-            logger.info("Audio Engine: FluidSynth MIDI pronto.")
+            self._initialize_pcm()
         except AudioInitializationError:
             self.shutdown()
             raise
         except Exception as exc:
             self.shutdown()
-            raise AudioInitializationError(f"Falha ao inicializar áudio: {exc}") from exc
+            raise AudioInitializationError(f"Falha ao inicializar o pipeline PCM: {exc}") from exc
+
+    def _initialize_pcm(self) -> None:
+        audio_format = AudioFormat(
+            sample_rate=self.config.sample_rate, channels=self.config.audio_channels
+        )
+        self._native_synth = FluidSynthPCM(
+            audio_format.sample_rate,
+            self.config.soundfont_path,
+            self.config.native_library_path,
+        )
+        self.fs = self._native_synth.synth
+        self._effects = StatefulEffects(audio_format.sample_rate)
+        self.board = self._effects.board
+        self._processor = PCMProcessor(audio_format, self._effects)
+        self._buffer = BoundedPCMBuffer(self.config.audio_queue_blocks)
+        self._callback = PCMOutputCallback(audio_format, self._buffer)
+        self._commands = queue.Queue(maxsize=4096)
+
+        sounddevice = load_sounddevice()
+        device_info, device_name, device_index = validate_output_device(
+            sounddevice, self.config.audio_device, audio_format
+        )
+        self._device_state = AudioDeviceState(
+            name=device_name,
+            index=device_index,
+            max_output_channels=int(device_info.get("max_output_channels", 0)),
+            default_samplerate=float(device_info.get("default_samplerate", 0.0)),
+            reported_latency_seconds=None,
+            state="validated",
+        )
+        self._stream = sounddevice.OutputStream(
+            samplerate=audio_format.sample_rate,
+            blocksize=self.config.buffer_size,
+            device=self.config.audio_device,
+            channels=audio_format.channels,
+            dtype=audio_format.sample_format,
+            callback=self._callback,
+            finished_callback=self._on_stream_finished,
+        )
+        latency = getattr(self._stream, "latency", None)
+        if isinstance(latency, (int, float)) and math.isfinite(latency) and latency >= 0:
+            self._reported_latency_seconds = float(latency)
+            self._device_state = replace(
+                self._device_state, reported_latency_seconds=float(latency)
+            )
+
+        self._producer = threading.Thread(
+            target=self._produce, name="hardware-pulse-pcm-producer", daemon=False
+        )
+        self._producer.start()
+        if not self._ready_event.wait(timeout=5.0):
+            raise AudioInitializationError(
+                "O produtor PCM não preparou um bloco em cinco segundos."
+            )
+        if self._failure is not None:
+            raise AudioInitializationError(f"Falha no produtor PCM: {self._failure}")
+        self._stream.start()
+        with self._state_lock:
+            self._state = AudioPipelineState.RUNNING
+            if self._device_state is not None:
+                self._device_state = replace(self._device_state, state="running")
+        logger.info(
+            "Pipeline PCM ativo: %s Hz, estéreo, bloco %s frames, dispositivo %s.",
+            audio_format.sample_rate,
+            self.config.buffer_size,
+            device_name,
+        )
+
+    def _on_stream_finished(self) -> None:
+        with self._state_lock:
+            if not self._shutdown and self._state == AudioPipelineState.RUNNING:
+                self._state = AudioPipelineState.FAILED
+                self._failure = "PortAudio encerrou o stream inesperadamente."
+                self._stop_event.set()
 
     def play_note(self, inst_name: str, note: int, velocity: int) -> None:
-        if self.fs is None or self._shutdown:
-            raise AudioInitializationError("O backend FluidSynth não está inicializado.")
         channel = self._channel_for(inst_name)
         self._validate_midi_value("pitch", note, allow_zero=True)
         self._validate_midi_value("velocity", velocity, allow_zero=False)
-        self.fs.noteon(channel, note, velocity)
+        self._submit_or_compat(("on", channel, note, velocity))
 
     def stop_note(self, inst_name: str, note: int) -> None:
-        if self.fs is None or self._shutdown:
-            raise AudioInitializationError("O backend FluidSynth não está inicializado.")
         channel = self._channel_for(inst_name)
         self._validate_midi_value("pitch", note, allow_zero=True)
-        self.fs.noteoff(channel, note)
+        self._submit_or_compat(("off", channel, note))
+
+    def play_note_at(
+        self, inst_name: str, note: int, velocity: int, deadline: float, dispatched_at: float
+    ) -> None:
+        """Accept scheduler clock data so block-boundary timing error is measurable."""
+        self._validate_dispatch_times(deadline, dispatched_at)
+        channel = self._channel_for(inst_name)
+        self._validate_midi_value("pitch", note, allow_zero=True)
+        self._validate_midi_value("velocity", velocity, allow_zero=False)
+        self._submit_or_compat(("on", channel, note, velocity), deadline=deadline)
+
+    def stop_note_at(
+        self, inst_name: str, note: int, deadline: float, dispatched_at: float
+    ) -> None:
+        self._validate_dispatch_times(deadline, dispatched_at)
+        channel = self._channel_for(inst_name)
+        self._validate_midi_value("pitch", note, allow_zero=True)
+        self._submit_or_compat(("off", channel, note), deadline=deadline)
 
     def all_notes_off(self) -> None:
-        """Send MIDI CC 123 on each explicitly assigned channel as an emergency release."""
+        if getattr(getattr(self, "config", None), "audio_backend", "pcm") == "disabled":
+            return
         if self.fs is None:
             return
-        for channel in sorted(set(self.instruments.values())):
-            self.fs.cc(channel, 123, 0)
+        self._submit_or_compat(("all_off",))
+
+    def set_channel_pan(self, inst_name: str, pan: int) -> None:
+        channel = self._channel_for(inst_name)
+        self._validate_midi_value("pan", pan, allow_zero=True)
+        self._submit_or_compat(("cc", channel, 10, pan))
+
+    def set_channel_volume(self, inst_name: str, volume: int) -> None:
+        channel = self._channel_for(inst_name)
+        self._validate_midi_value("volume", volume, allow_zero=True)
+        self._submit_or_compat(("cc", channel, 7, volume))
+
+    def update_effects(self, tension: float, state: str) -> None:
+        """Compatibility control from the legacy composer; no plugin is touched here."""
+        if isinstance(tension, bool) or not isinstance(tension, (int, float)):
+            raise ValueError("tension precisa ser numérico.")
+        if not math.isfinite(tension) or not 0 <= tension <= 100:
+            raise ValueError("tension precisa estar entre 0 e 100.")
+        normalized = float(tension) / 100.0
+        with self._control_lock:
+            self._target_controls = replace(
+                self._target_controls,
+                tension=normalized,
+                energy=0.8 if state == "INTENSE" else 0.5,
+                dimensions_used=("tension",),
+            )
+
+    def update_musical_controls(self, mapping_snapshot: Any) -> None:
+        """Apply only fresh, available, non-degraded mapped dimensions from the caller thread."""
+        now = time.monotonic()
+        values = {
+            "energy": 0.5,
+            "tension": 0.5,
+            "brightness": 0.5,
+            "texture_density": 0.5,
+        }
+        accepted: list[str] = []
+        maximum_age = self.config.composition.maximum_dimension_age_seconds
+        minimum_confidence = self.config.composition.minimum_confidence
+        minimum_quality = self.config.composition.minimum_quality
+        for dimension in getattr(mapping_snapshot, "dimensions", ()):
+            if dimension.name not in values or dimension.value is None:
+                continue
+            if dimension.measured_at_monotonic is None:
+                continue
+            if dimension.measured_at_monotonic > now + 1.0:
+                continue
+            age = now - dimension.measured_at_monotonic
+            if (
+                dimension.status != "AVAILABLE"
+                or dimension.degraded
+                or dimension.confidence < minimum_confidence
+                or dimension.quality < minimum_quality
+                or age > maximum_age
+            ):
+                continue
+            values[dimension.name] = dimension.value
+            accepted.append(dimension.name)
+        with self._control_lock:
+            self._target_controls = replace(
+                self._target_controls,
+                energy=values["energy"],
+                tension=values["tension"],
+                brightness=values["brightness"],
+                texture_density=values["texture_density"],
+                dimensions_used=tuple(sorted(accepted)),
+            )
+
+    def set_master_volume(self, volume: float) -> None:
+        if isinstance(volume, bool) or not isinstance(volume, (int, float)):
+            raise ValueError("volume precisa ser numérico.")
+        if not math.isfinite(volume) or not 0.0 <= volume <= 0.5:
+            raise ValueError("volume principal deve estar entre 0 e 0.5.")
+        with self._control_lock:
+            self._target_controls = replace(self._target_controls, master_volume=float(volume))
+
+    def set_muted(self, muted: bool) -> None:
+        if not isinstance(muted, bool):
+            raise ValueError("muted precisa ser booleano.")
+        with self._control_lock:
+            self._target_controls = replace(self._target_controls, muted=muted)
+
+    def get_diagnostics(self) -> AudioDiagnosticsSnapshot:
+        if self.config.audio_backend == "disabled":
+            return AudioDiagnosticsSnapshot(
+                backend="disabled",
+                state="disabled",
+                device=None,
+                sample_rate=self.config.sample_rate,
+                channels=2,
+                block_frames=self.config.buffer_size,
+                theoretical_block_latency_ms=self.config.buffer_size
+                / self.config.sample_rate
+                * 1000,
+                nominal_queued_audio_ms=0.0,
+                device_reported_latency_seconds=None,
+                frames_produced=0,
+                frames_consumed=0,
+                queue_occupancy_blocks=0,
+                queue_capacity_blocks=self.config.audio_queue_blocks,
+                synthesis_timing_count=0,
+                synthesis_mean_ms=0.0,
+                synthesis_p95_ms=0.0,
+                synthesis_max_ms=0.0,
+                dsp_timing_count=0,
+                dsp_mean_ms=0.0,
+                dsp_p95_ms=0.0,
+                dsp_max_ms=0.0,
+                callback_timing_count=0,
+                callback_mean_ms=0.0,
+                callback_p95_ms=0.0,
+                callback_max_ms=0.0,
+                command_to_render_count=0,
+                command_to_render_mean_ms=0.0,
+                command_to_render_p95_ms=0.0,
+                command_to_render_max_ms=0.0,
+                block_boundary_quantization_frames=self.config.buffer_size,
+                maximum_quantization_error_frames=0,
+                underruns=0,
+                silence_frames_from_underrun=0,
+                buffer_overruns=0,
+                dropped_blocks=0,
+                command_queue_overflows=0,
+                device_underflows=0,
+                callback_errors=0,
+                clipped_samples=0,
+                peak=0.0,
+                rms=0.0,
+                effects_enabled=False,
+                dimensions_used=(),
+                producer_alive=False,
+                failure=None,
+            )
+
+        synth_timing = timing_summary(self._synthesis_ms.copy())
+        dsp_timing = timing_summary(self._dsp_ms.copy())
+        callback_timing = timing_summary(self._callback.callback_durations_ms.copy())
+        command_timing = timing_summary(self._command_to_render_ms.copy())
+        controls = self._current_target_controls()
+        with self._state_lock:
+            state = self._state.value
+            failure = self._failure
+            frames_produced = self._frames_produced
+            clipped_samples = self._clipped_samples
+            peak = self._last_peak
+            rms = self._last_rms
+            overflows = self._command_queue_overflows
+        return AudioDiagnosticsSnapshot(
+            backend="fluidsynth-pcm",
+            state=state,
+            device=None if self._device_state is None else self._device_state.name,
+            sample_rate=self.config.sample_rate,
+            channels=2,
+            block_frames=self.config.buffer_size,
+            theoretical_block_latency_ms=self.config.buffer_size / self.config.sample_rate * 1000,
+            nominal_queued_audio_ms=(self._callback.queued_frames / self.config.sample_rate * 1000),
+            device_reported_latency_seconds=self._reported_latency_seconds,
+            frames_produced=frames_produced,
+            frames_consumed=self._callback.frames_consumed,
+            queue_occupancy_blocks=self._buffer.occupancy_blocks,
+            queue_capacity_blocks=self.config.audio_queue_blocks,
+            synthesis_timing_count=synth_timing[0],
+            synthesis_mean_ms=synth_timing[1],
+            synthesis_p95_ms=synth_timing[2],
+            synthesis_max_ms=synth_timing[3],
+            dsp_timing_count=dsp_timing[0],
+            dsp_mean_ms=dsp_timing[1],
+            dsp_p95_ms=dsp_timing[2],
+            dsp_max_ms=dsp_timing[3],
+            callback_timing_count=callback_timing[0],
+            callback_mean_ms=callback_timing[1],
+            callback_p95_ms=callback_timing[2],
+            callback_max_ms=callback_timing[3],
+            command_to_render_count=command_timing[0],
+            command_to_render_mean_ms=command_timing[1],
+            command_to_render_p95_ms=command_timing[2],
+            command_to_render_max_ms=command_timing[3],
+            block_boundary_quantization_frames=self.config.buffer_size,
+            maximum_quantization_error_frames=self._maximum_quantization_error_frames,
+            underruns=self._callback.underruns,
+            silence_frames_from_underrun=self._callback.silence_frames,
+            buffer_overruns=self._buffer.overruns,
+            dropped_blocks=self._buffer.dropped_blocks,
+            command_queue_overflows=overflows,
+            device_underflows=self._callback.device_underflows,
+            callback_errors=self._callback.callback_errors,
+            clipped_samples=clipped_samples,
+            peak=peak,
+            rms=rms,
+            effects_enabled=controls.effects_enabled,
+            dimensions_used=controls.dimensions_used,
+            producer_alive=bool(self._producer and self._producer.is_alive()),
+            failure=failure,
+        )
+
+    def shutdown(self) -> None:
+        if self._shutdown:
+            return
+        config = getattr(self, "config", None)
+        if config is not None and config.audio_backend == "disabled":
+            self._shutdown = True
+            with self._state_lock:
+                self._state = AudioPipelineState.STOPPED
+            return
+        if not hasattr(self, "_commands"):
+            # Compatibility with the original explicitly constructed low-level engine object.
+            try:
+                if self.fs is not None:
+                    self._apply_compat_command(("all_off",))
+            except Exception:
+                logger.debug("Falha no all-notes-off durante shutdown.", exc_info=True)
+            self._shutdown = True
+            if self.fs is not None:
+                try:
+                    self.fs.delete()
+                except Exception:
+                    logger.debug("Falha ao encerrar FluidSynth.", exc_info=True)
+                self.fs = None
+            self.board = None
+            dll_handle = getattr(self, "_dll_directory_handle", None)
+            if dll_handle is not None:
+                try:
+                    dll_handle.close()
+                except Exception:
+                    logger.debug("Falha ao fechar o diretório de DLLs.", exc_info=True)
+                self._dll_directory_handle = None
+            return
+        self._shutdown = True
+        self.set_muted(True)
+        if (
+            getattr(self, "_commands", None) is not None
+            and getattr(self, "_producer", None) is not None
+        ):
+            try:
+                now = time.monotonic()
+                self._commands.put(AudioSynthCommand("all_notes_off", now, now), timeout=0.25)
+                if self._stream is not None:
+                    block_seconds = self.config.buffer_size / self.config.sample_rate
+                    reported = self._reported_latency_seconds or 0.0
+                    fade_timeout = min(
+                        0.5,
+                        max(
+                            0.05,
+                            (self.config.audio_queue_blocks + 2) * block_seconds + reported,
+                        ),
+                    )
+                    self._fade_complete_event.wait(timeout=fade_timeout)
+                shutdown_time = time.monotonic()
+                self._commands.put(
+                    AudioSynthCommand("shutdown", shutdown_time, shutdown_time), timeout=0.25
+                )
+            except queue.Full:
+                self._stop_event.set()
+            self._producer.join(timeout=5.0)
+            if self._producer.is_alive():
+                self._stop_event.set()
+                self._producer.join(timeout=1.0)
+                logger.error("O produtor PCM não encerrou dentro do prazo.")
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+            except Exception:
+                logger.debug("Falha ao parar o stream de áudio.", exc_info=True)
+            try:
+                self._stream.close()
+            except Exception:
+                logger.debug("Falha ao fechar o stream de áudio.", exc_info=True)
+            self._stream = None
+        if self._native_synth is not None:
+            self._native_synth.shutdown()
+            self._native_synth = None
+        self.fs = None
+        self.board = None
+        with self._state_lock:
+            if self._state != AudioPipelineState.FAILED:
+                self._state = AudioPipelineState.STOPPED
+
+    def _submit_or_compat(self, command: tuple[Any, ...], *, deadline: float | None = None) -> None:
+        if getattr(getattr(self, "config", None), "audio_backend", "pcm") == "disabled":
+            return
+        if getattr(self, "_shutdown", False):
+            raise AudioInitializationError("O backend de áudio já foi encerrado.")
+        commands = getattr(self, "_commands", None)
+        if commands is None:
+            # Retain the pre-existing low-level contract for isolated adapter tests/callers.
+            self._apply_compat_command(command)
+            return
+        now = time.monotonic()
+        command_deadline = now if deadline is None else deadline
+        kind, *arguments = command
+        if kind == "on":
+            channel, pitch, velocity = arguments
+            synth_command = AudioSynthCommand(
+                "note_on", now, command_deadline, channel=channel, pitch=pitch, velocity=velocity
+            )
+        elif kind == "off":
+            channel, pitch = arguments
+            synth_command = AudioSynthCommand(
+                "note_off", now, command_deadline, channel=channel, pitch=pitch
+            )
+        elif kind == "cc":
+            channel, controller, value = arguments
+            synth_command = AudioSynthCommand(
+                "control_change",
+                now,
+                command_deadline,
+                channel=channel,
+                controller=controller,
+                value=value,
+            )
+        elif kind == "all_off":
+            synth_command = AudioSynthCommand("all_notes_off", now, command_deadline)
+        else:
+            raise ValueError(f"Comando de áudio desconhecido: {kind}")
+        try:
+            commands.put_nowait(synth_command)
+        except queue.Full as exc:
+            with self._state_lock:
+                self._command_queue_overflows += 1
+            raise AudioInitializationError(
+                "A fila limitada de comandos de áudio está cheia."
+            ) from exc
+
+    def _apply_compat_command(self, command: tuple[Any, ...]) -> None:
+        if self.fs is None:
+            raise AudioInitializationError("O backend FluidSynth não está inicializado.")
+        kind, *arguments = command
+        if kind == "on":
+            self.fs.noteon(*arguments)
+        elif kind == "off":
+            self.fs.noteoff(*arguments)
+        elif kind == "cc":
+            self.fs.cc(*arguments)
+        elif kind == "all_off":
+            for channel in sorted(set(self.instruments.values())):
+                self.fs.cc(channel, 123, 0)
+
+    def _produce(self) -> None:
+        assert self._native_synth is not None and self._processor is not None
+        try:
+            while not self._stop_event.is_set():
+                if self._drain_commands():
+                    return
+                if self._buffer.occupancy_blocks >= self._buffer.capacity_blocks:
+                    self._stop_event.wait(0.002)
+                    continue
+                started = time.perf_counter()
+                generated_at = time.monotonic()
+                raw = self._native_synth.render_s16(self.config.buffer_size)
+                synthesis_ms = (time.perf_counter() - started) * 1000.0
+                processed = self._processor.process_s16(
+                    raw,
+                    self.config.buffer_size,
+                    self._current_target_controls(),
+                    sequence=self._frames_produced // self.config.buffer_size,
+                    generated_at_monotonic=generated_at,
+                    synthesis_ms=synthesis_ms,
+                )
+                self._buffer.push(processed.block)
+                if self._current_target_controls().muted:
+                    self._fade_complete_event.set()
+                while self._pending_event_commands:
+                    submitted_at, deadline = self._pending_event_commands.popleft()
+                    self._command_to_render_ms.append(
+                        max(0.0, generated_at - submitted_at) * 1000.0
+                    )
+                    quantization_error = max(
+                        0, math.ceil((generated_at - deadline) * self.config.sample_rate)
+                    )
+                    self._maximum_quantization_error_frames = max(
+                        self._maximum_quantization_error_frames, quantization_error
+                    )
+                self._ready_event.set()
+                self._synthesis_ms.append(processed.synthesis_ms)
+                self._dsp_ms.append(processed.dsp_ms)
+                with self._state_lock:
+                    self._frames_produced += self.config.buffer_size
+                    self._clipped_samples += processed.clipped_samples
+                    self._last_peak = processed.peak
+                    self._last_rms = processed.rms
+        except Exception as exc:
+            with self._state_lock:
+                self._failure = f"{type(exc).__name__}: {exc}"
+                self._state = AudioPipelineState.FAILED
+            self._ready_event.set()
+            logger.exception("O produtor PCM encerrou após falha.")
+        finally:
+            if self._native_synth is not None:
+                self._native_synth.shutdown()
+
+    def _drain_commands(self) -> bool:
+        if self._commands is None or self._native_synth is None:
+            return False
+        while True:
+            try:
+                command = self._commands.get_nowait()
+            except queue.Empty:
+                return False
+            kind = command.kind
+            submitted_at = command.submitted_at_monotonic
+            deadline = command.deadline_monotonic
+            synth = self._native_synth
+            if kind == "note_on":
+                channel, pitch, velocity = command.channel, command.pitch, command.velocity
+                synth.note_on(channel, pitch, velocity)
+                self._active_notes.add((channel, pitch))
+                self._pending_event_commands.append((submitted_at, deadline))
+            elif kind == "note_off":
+                channel, pitch = command.channel, command.pitch
+                synth.note_off(channel, pitch)
+                self._active_notes.discard((channel, pitch))
+                self._pending_event_commands.append((submitted_at, deadline))
+            elif kind == "control_change":
+                synth.control_change(command.channel, command.controller, command.value)
+            elif kind == "all_notes_off":
+                synth.all_notes_off()
+                self._active_notes.clear()
+            elif kind == "shutdown":
+                synth.all_notes_off()
+                self._active_notes.clear()
+                self._stop_event.set()
+                return True
+
+    def _current_target_controls(self) -> AudioControls:
+        with self._control_lock:
+            return self._target_controls
 
     def _channel_for(self, instrument: str) -> int:
         try:
@@ -156,38 +666,22 @@ class AudioEngine:
         return channel
 
     @staticmethod
+    def _validate_dispatch_times(deadline: float, dispatched_at: float) -> None:
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            for value in (deadline, dispatched_at)
+        ):
+            raise ValueError("Deadline e instante de dispatch precisam ser finitos.")
+        if deadline < 0 or dispatched_at < deadline:
+            raise ValueError("O dispatch não pode anteceder o deadline musical.")
+
+    @staticmethod
     def _validate_midi_value(name: str, value: int, *, allow_zero: bool) -> None:
         minimum = 0 if allow_zero else 1
         if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= 127:
             raise ValueError(f"{name} deve ser um inteiro MIDI entre {minimum} e 127.")
 
-    def update_effects(self, tension: float, state: str) -> None:
-        if self.board is None:
-            raise AudioInitializationError("A cadeia de efeitos não está inicializada.")
-        cutoff = 1000 + (tension * 150)
-        self.board[3].cutoff_frequency_hz = min(18000, cutoff)
-        self.board[1].bit_depth = 8 if state == "INTENSE" or tension > 80 else 16
-        self.board[4].room_size = min(0.98, 0.4 + (tension / 150))
-        self.board[4].wet_level = min(0.6, 0.15 + (tension / 250))
 
-    def shutdown(self) -> None:
-        if self._shutdown:
-            return
-        self._shutdown = True
-        if self.fs is not None:
-            try:
-                self.all_notes_off()
-            except Exception:
-                logger.debug("Falha no all-notes-off durante shutdown.", exc_info=True)
-            try:
-                self.fs.delete()
-            except Exception:
-                logger.debug("Falha ao encerrar FluidSynth.", exc_info=True)
-            self.fs = None
-        self.board = None
-        if self._dll_directory_handle is not None:
-            try:
-                self._dll_directory_handle.close()
-            except Exception:
-                logger.debug("Falha ao fechar o diretório de DLLs.", exc_info=True)
-            self._dll_directory_handle = None
+__all__ = ["AudioEngine", "AudioInitializationError", "AudioDeviceState"]

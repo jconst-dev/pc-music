@@ -41,6 +41,8 @@ Política de atraso:
 
 O scheduler pode ser pausado e retomado. A pausa congela o beat, envia note-off para notas sustentadas e descarta a continuação dessas sustentações; eventos ainda pendentes têm deadlines deslocados pelo tempo parado. Não há endpoint HTTP para controle nesta fase.
 
+Quando o backend expõe `play_note_at`/`stop_note_at`, o scheduler passa o deadline monotônico e o instante de dispatch junto com a chamada MIDI. O backend PCM usa isso para medir o tempo até o próximo bloco sintetizado e o erro de quantização em frames. FluidSynth recebe o comando entre chamadas de geração; nesta fase não há offset de frame interno nem declaração de precisão sample-accurate. Valores de fila e latência reportada pelo dispositivo são diagnósticos separados.
+
 ## Entrada do mapeador e compositor
 
 Desde a Fase 5, `ApplicationRuntime` mantém um worker de `MusicalTelemetryMapper` que lê snapshots publicados no intervalo configurado. Ele executa elegibilidade, features, normalização e suavização fora do scheduler. A saída `MappingSnapshot` é imutável. No modo legado, `CompositionSequencer.after_step` lê esse último snapshot pronto e aplica `energy`/`tension`; no autônomo, o worker do mapeador entrega snapshots ao compositor fora do sequenciador, e só um worker do compositor faz planejamento limitado. O caminho de passo retira eventos preparados e atualiza os controles de áudio existentes. Nenhum modo deriva contadores ou calcula estatísticas no caminho de note-on.
@@ -51,13 +53,13 @@ O `ComposerEngine.update_composition_state(TelemetrySnapshot)` permanece como m�
 
 O compositor autônomo inicia com frases planejadas antes do scheduler, mantém um buffer de 2–3 frases e responde a mudanças persistentes em fronteiras musicais. `get_next_step()` só remove eventos prontos para o passo. Se o worker perder a janela, o intervalo fica em silêncio intencional. Fila, busca de candidatos, memória e voicings possuem limites; shutdown cancela e aguarda o worker. A configuração e detalhes do plano estão em [autonomous-composer.md](autonomous-composer.md).
 
-Este é um scheduler Python de melhor esforço, não hard real-time. O snapshot do scheduler guarda uma janela limitada de até 8192 amostras de atraso de note-on e informa máximo, p95 e número acumulado de amostras. Esses valores descrevem despacho do scheduler no host e não latência ou jitter do dispositivo de áudio.
+Este é um scheduler Python de melhor esforço, não hard real-time. O snapshot do scheduler guarda uma janela limitada de até 8192 amostras de atraso de note-on e informa máximo, p95 e número acumulado de amostras. Esses valores descrevem despacho do scheduler no host e não latência ou jitter do dispositivo. O backend PCM mede separadamente o tempo até um bloco ser gerado; reprodução já enfileirada e caminho acústico não são incluídos nessa medida. Veja [audio-pipeline.md](audio-pipeline.md) e [audio-performance.md](audio-performance.md).
 
 ## Propriedade e liberação de notas
 
 O scheduler identifica a nota ativa por (canal, pitch), compatível com o mapeamento MIDI. Repetir a mesma nota no mesmo canal libera a ocorrência anterior antes do novo note-on; o note-off antigo fica cancelado. Sobreposição de pitches diferentes no canal é permitida. Cancelar evento ativo envia note-off imediatamente. Encerramento libera notas conhecidas e envia CC 123 em cada canal explicitamente atribuído como emergência.
 
-O backend não recebe notas fora dos limites do evento. Não há varredura de todas as 128 notas durante execução normal nem fallback para canal 0. A cadeia MIDI/FluidSynth continua dependente de SoundFont e bibliotecas nativas verificadas pelo usuário; esta fase não abriu essas dependências.
+O backend não recebe notas fora dos limites do evento. Não há varredura de todas as 128 notas durante execução normal nem fallback para canal 0. A cadeia PCM preserva os papéis, canais e programas existentes; FluidSynth não abre um driver paralelo. Dependências nativas e SoundFont permanecem externos e precisam de origem/licença verificadas.
 
 ## Decisões harmônicas
 

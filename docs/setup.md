@@ -3,8 +3,8 @@
 ## Requisitos
 
 - Python 3.12 de 64 bits. O projeto declara e valida somente Python `>=3.12,<3.13` nesta fase.
-- Windows nativo é o alvo para o caminho completo com áudio e telemetria do host. Linux/WSL2 atende desenvolvimento e testes headless; WSL2 expõe recursos do guest e não constitui acesso integral ao Windows hospedeiro.
-- O SoundFont e a biblioteca nativa FluidSynth são instalações externas configuradas pelo usuário. O projeto não inclui SoundFont padrão nem carrega os binários legados do repositório automaticamente.
+- Windows nativo e Linux com dispositivo acessível são os alvos do caminho PCM. WSL2 atende desenvolvimento e testes headless; WSL2 expõe recursos do guest e não constitui acesso integral ao Windows hospedeiro.
+- SoundFont, runtime nativo FluidSynth e dispositivo são recursos externos. O projeto não inclui SoundFont padrão nem carrega os binários legados do repositório automaticamente.
 
 ## Ambiente reproduzível
 
@@ -39,11 +39,11 @@ python -m pip install uv==0.13.13
 uv sync --locked
 ```
 
-Os testes de configuração e imports não requerem FluidSynth, SoundFont, GPU ou dispositivo de áudio. O extra de áudio só deve ser instalado quando a biblioteca nativa compatível e um SoundFont com licença verificada estiverem disponíveis.
+Os testes de configuração, contratos PCM e DSP offline não requerem dispositivo ou SoundFont. O extra opcional instala os bindings e plugins Python; o runtime FluidSynth e uma SoundFont com licença identificada continuam externos. Reprodução em dispositivo exige também PortAudio acessível no host.
 
 ## FluidSynth e SoundFont
 
-FluidSynth não é instalado pelo pacote Python `pyfluidsynth`: esse pacote é o binding; o runtime nativo precisa estar instalado separadamente. Consulte a [página oficial de downloads do FluidSynth](https://www.fluidsynth.org/download/) e use uma distribuição oficial compatível com a arquitetura do Python. O FluidSynth upstream publica binários Windows e o código-fonte sob LGPL-2.1-or-later; a release atual encontrada durante esta fase é 2.6.3. O runtime oficial de Ubuntu 24.04 é disponibilizado como `libfluidsynth3` (2.3.4-1build3); para desenvolvimento nativo, `libfluidsynth-dev` também está disponível.
+FluidSynth não é instalado pelo pacote Python `pyfluidsynth`: esse pacote é o binding; o runtime nativo precisa estar instalado separadamente. Consulte a [página oficial de downloads do FluidSynth](https://www.fluidsynth.org/download/) e use uma distribuição oficial compatível com a arquitetura do Python. O FluidSynth upstream publica código sob LGPL-2.1-or-later; a release 2.6.3 estava listada durante a revisão. O runtime oficial de Ubuntu 24.04 é disponibilizado como `libfluidsynth3` (2.3.4-1build3); para desenvolvimento nativo, `libfluidsynth-dev` também está disponível.
 
 No Windows, configure a pasta `bin` da instalação nativa verificada, não a pasta legada incluída neste repositório:
 
@@ -65,7 +65,7 @@ Para o pacote de desenvolvimento C:
 sudo apt install libfluidsynth-dev
 ```
 
-`Merlin.sf2` não está incluído no projeto, e a licença específica desse arquivo não foi confirmada. Escolha um SoundFont cuja origem e licença autorizem seu uso; informe um caminho absoluto por `PC_MUSIC_SOUNDFONT`. A configuração não procura um SoundFont por meio do SCAMP nem inventa uma alternativa silenciosa.
+`Merlin.sf2` não está incluído no projeto, e a licença específica desse arquivo não foi confirmada. A General MIDI do FreePats publicada em 2022 tem GPL-3.0-or-later com exceção de composição, mas é incompleta; confira o arquivo exato, os avisos e a licença antes de usá-lo. Consulte [docs/audio-pipeline.md](audio-pipeline.md). Informe o SoundFont escolhido por `PC_MUSIC_SOUNDFONT`; a configuração não procura uma alternativa silenciosa.
 
 ## Configuração
 
@@ -77,8 +77,13 @@ As variáveis de ambiente reconhecidas são:
 | `PC_MUSIC_PORT` | `8321` | Inteiro entre 1 e 65535. |
 | `PC_MUSIC_SOUNDFONT` | sem valor | Caminho para arquivo existente e licenciado. |
 | `PC_MUSIC_NATIVE_LIBRARY_DIR` | sem valor | Diretório verificado; registrado antes do binding no Windows. |
-| `PC_MUSIC_AUDIO_DRIVER` | padrão FluidSynth | Driver da biblioteca nativa, quando necessário. |
-| `PC_MUSIC_AUDIO_DEVICE` | dispositivo padrão | Nome do dispositivo para o driver escolhido. |
+| `PC_MUSIC_AUDIO_BACKEND` | `pcm` | `pcm` ou `disabled` (execução headless explícita). |
+| `PC_MUSIC_AUDIO_DEVICE` | dispositivo padrão | Nome ou índice inteiro PortAudio não negativo para saída estéreo; string numérica é índice. |
+| `PC_MUSIC_AUDIO_CHANNELS` | `2` | O pipeline atual aceita apenas estéreo. |
+| `PC_MUSIC_AUDIO_QUEUE_BLOCKS` | `4` | Capacidade interna, 1–64 blocos. |
+| `PC_MUSIC_AUDIO_MASTER_VOLUME` | `0.25` | Volume conservador, 0–0.5. |
+| `PC_MUSIC_AUDIO_EFFECTS_ENABLED` | `true` | Habilita/bypassa a cadeia DSP. |
+| `PC_MUSIC_AUDIO_DRIVER` | sem uso no PCM | Campo legado preservado; a saída agora usa PortAudio, não driver FluidSynth. |
 | `PC_MUSIC_SAMPLE_RATE` | `44100` | 8000 a 192000 Hz. |
 | `PC_MUSIC_BUFFER_SIZE` | `512` | 64 a 8192 frames (limites documentados pelo FluidSynth). |
 | `PC_MUSIC_TELEMETRY_CPU_INTERVAL` | `0.25` | Intervalo do coletor CPU em segundos; faixa comum 0.05 a 3600 s. |
@@ -124,6 +129,9 @@ Depois de instalar as dependências e recursos nativos necessários, o servidor 
 - `uv run hardware-pulse-diagnostics --duration 5 --advanced`: também opta pela tentativa Linux de `perf_event_open`; Windows PDH não é implementado nesta fase.
 - `uv run hardware-pulse-diagnostics --duration 10 --network-interface eth0 --storage-device sdd`: executa sampler e mapeador reais por vários ciclos e mostra elegibilidade, estatísticas, dimensões e exclusões, ainda sem áudio.
 - Se FluidSynth não carregar, confira a instalação nativa, a arquitetura 64 bits e `PC_MUSIC_NATIVE_LIBRARY_DIR` no Windows.
+- Para execução explicitamente headless use `PC_MUSIC_AUDIO_BACKEND=disabled`; isso não valida áudio.
 - Se o áudio não inicializar em WSL2, registre isso como limitação do ambiente; não substitua por áudio ou telemetria simulados.
 
 Para validação manual em Windows nativo, compare o JSON de `hardware-pulse-diagnostics` com Performance Monitor durante a mesma janela e anote Windows build, hardware, instâncias, unidades, primeiras amostras e permissões. O provedor PDH não está implementado ainda; o diagnóstico não valida contadores PDH. O procedimento completo está em [platform-capabilities.md](platform-capabilities.md).
+
+O caminho PCM, DSP e limites de dispositivo estão em [audio-pipeline.md](audio-pipeline.md), [digital-signal-processing.md](digital-signal-processing.md), [audio-devices.md](audio-devices.md) e [audio-performance.md](audio-performance.md).

@@ -1,14 +1,23 @@
-# Arquitetura após a Fase 7
+# Arquitetura após a Fase 8
 
 ## Organização
 
 ```text
 src/hardware_pulse/
 ├── application.py               # inicialização e encerramento coordenado
-├── config.py                    # configuração de telemetria, composição e mapeamento
+├── config.py                    # configuração de telemetria, composição, mapeamento e áudio
 ├── contracts.py                 # interfaces de telemetria, composição e áudio
 ├── api/server.py                # FastAPI lê snapshots já publicados
-├── audio/audio_engine.py        # backend MIDI FluidSynth opcional
+├── audio/
+│   ├── audio_engine.py          # backend PCM, ciclo de vida e adaptação MIDI
+│   ├── synthesizer.py            # FluidSynth offline e programas MIDI existentes
+│   ├── pcm.py                    # formato estéreo float32 e contratos imutáveis
+│   ├── processor.py              # ganho, proteção, níveis e blocos PCM
+│   ├── effects.py                # cadeia DSP stateful Pedalboard
+│   ├── buffer.py                 # fila PCM limitada
+│   ├── output.py                 # callback PortAudio e enumeração
+│   ├── devices.py                # validação de endpoint/taxa/canais
+│   └── diagnostics.py            # medições e snapshot de áudio
 ├── diagnostics.py               # CLI JSON headless sem inicialização de áudio
 ├── music/
 │   ├── composer_engine.py        # compositor procedural, consome Energy/Tension publicados
@@ -57,7 +66,15 @@ flowchart LR
     ACP --> Q
     Q --> SEQ[CompositionSequencer]
     SEQ --> SCH[MusicalScheduler monotônico]
-    SCH --> A[AudioEngine MIDI]
+    SCH --> SY[FluidSynth PCM offline]
+    SY --> MX[Mix estéreo agregado]
+    MX --> DSP[Pedalboard stateful]
+    DSP --> SAFE[Proteção e níveis]
+    SAFE --> BUF[Fila PCM limitada]
+    BUF --> OUT[Callback PortAudio]
+    OUT --> DEVOUT[Dispositivo estéreo]
+    DEVOUT --> AD[Diagnósticos de áudio]
+    AD --> API
     API --> W[Dashboard local]
 ```
 
@@ -70,11 +87,11 @@ flowchart LR
 - **Provedores Linux avançados:** `linux_pressure` lê PSI/memória comprometida; `linux_diskstats` calcula fila por dispositivo guest; `linux_perf` é opt-in e mede só sua própria thread user-mode com eventos genéricos. Há workers e capabilities independentes. PDH/ETW Windows e provedores de fabricante não estão implementados nesta fase.
 - **Diagnóstico headless:** `hardware-pulse-diagnostics` cria sampler e mapeador, serializa snapshots reais/capabilities/regras/features/dimensões/rejeições e encerra os workers. Não instancia compositor, áudio, FluidSynth, Pedalboard ou SoundFont.
 - **Monitor legado:** `SystemMonitor` é apenas uma fachada de compatibilidade; sua serialização não inicia coleta. A função de compatibilidade de uso único inicia o sampler explicitamente e espera pela primeira publicação por até dois segundos.
-- **Música e áudio:** `ComposerEngine` permanece como alternativa e referência; o modo autônomo reutiliza `music/theory` sem duplicar escalas, acordes, funções, voicings ou contratos de ritmo. `MusicalEvent`, scheduler, backend MIDI e instrumentos existentes são preservados. O compositor autônomo avalia candidatos e gera progressões em runtime; a pontuação é heurística, não uma garantia estética. DSP/PCM permanece fora do escopo.
+- **Música e áudio:** `ComposerEngine` permanece como alternativa e referência; o modo autônomo reutiliza `music/theory` sem duplicar escalas, acordes, funções, voicings ou contratos de ritmo. `MusicalEvent`, scheduler e cinco papéis MIDI são preservados. FluidSynth gera PCM sem driver; uma thread produtora aplica DSP e alimenta uma fila limitada; o callback apenas copia blocos ou fornece silêncio contado. O mix estéreo é agregado e efeitos não são isolados por instrumento. O scheduler continua best-effort e os comandos são alinhados a blocos, com erro medido e sem garantia sample-accurate.
 
 ## Ciclo de vida
 
-`ApplicationRuntime` inicia o sampler, calcula um primeiro mapping, inicia o worker de mapeamento, prepara o buffer inicial do compositor selecionado e sobe API/scheduler/sequenciador. O worker autônomo planeja frases em uma thread limitada; o caminho de passo somente lê eventos prontos. No encerramento, sinaliza o runtime, para o scheduler, aguarda o worker de mapeamento e o planejador, encerra a API, libera notas, fecha o backend de áudio e encerra os coletores. Threads próprias não são daemon e recebem join limitado. NVML é importado/inicializado somente no início do seu coletor; seus erros de inicialização e encerramento não são propagados para os demais coletores. FluidSynth e Pedalboard continuam sob inicialização explícita do backend de áudio.
+`ApplicationRuntime` inicia o sampler, calcula um primeiro mapping, inicia o worker de mapeamento, prepara o buffer inicial do compositor selecionado e sobe API/scheduler/sequenciador. O worker autônomo planeja frases em uma thread limitada; o caminho de passo somente lê eventos prontos. O callback de saída começa após o produtor preparar blocos PCM. No encerramento, sinaliza o runtime, para o scheduler, libera notas, solicita mute suavizado, encerra produtor e stream e fecha os coletores. Threads próprias recebem join limitado. FluidSynth, NumPy, Pedalboard e sounddevice continuam sob inicialização explícita do backend de áudio.
 
 Os caches da Fase 5.1 são limitados pelo limite de séries configurado e por um conjunto fixo de horizontes e dimensões. Expiração/eviction remove histórico, baseline de contador, estado do normalizador e feature cache da série; mudança do escopo do ambiente limpa caches e estado musical temporal. A API serializa o snapshot imutável quando solicitado; o worker não cria dicionários JSON nem serializa features no caminho de atualização.
 
@@ -86,7 +103,7 @@ O conjunto tem 14 categorias de coletor e no máximo um worker ativo por categor
 - A coleta usa contadores e sensores agregados. Não lê payloads, conexões, conteúdo de RAM de outros processos, teclas ou credenciais. Partições repetidas são deduplicadas para capacidade, e mountpoints não entram no snapshot.
 - WSL2 é identificado como `wsl_guest`. Leituras `/proc`, sysfs, rede, armazenamento, PSI e PMU representam o guest. PMU genérica de uma thread não é apresentada como contador do host. Não há ponte para Windows; ETW e PDH permanecem sem implementação.
 - Falta de `pynvml` ou driver NVIDIA é representada como indisponibilidade; capacidades AMD e Intel ficam explicitamente `UNSUPPORTED`. Nenhum valor substituto é gerado.
-- A coleta de métricas e o sequenciador são best-effort Python. O scheduler não é hard real-time; a execução sem driver não comprova playback, latência de dispositivo ou qualidade audível.
-- A única plataforma executada nesta fase continua Ubuntu 24.04.3 em WSL2, x86-64 e CPython 3.12.3. Windows nativo, outros Linux e áudio real não foram validados.
+- A coleta de métricas, scheduler e callback Python são best-effort e não hard real-time; nenhuma precisão sample-accurate é declarada.
+- A única plataforma executada continua Ubuntu 24.04.3 em WSL2, x86-64 e CPython 3.12.3. O host não tem FluidSynth, PortAudio, SoundFont verificado ou dispositivo validado; reprodução real não foi comprovada.
 
-Os contratos e métricas estão em [telemetry.md](telemetry.md); regras de elegibilidade e dimensões estão em [musical-mapping.md](musical-mapping.md), e janelas/normalização estão em [signal-processing.md](signal-processing.md). Provedores e limites por plataforma estão em [advanced-telemetry.md](advanced-telemetry.md) e [platform-capabilities.md](platform-capabilities.md). A temporização musical está em [music-scheduler.md](music-scheduler.md); resultados de teste e benchmark estão em [validation.md](validation.md) e [mapping-performance.md](mapping-performance.md).
+Os contratos e métricas estão em [telemetry.md](telemetry.md); regras de elegibilidade e dimensões estão em [musical-mapping.md](musical-mapping.md), e janelas/normalização estão em [signal-processing.md](signal-processing.md). Provedores e limites por plataforma estão em [advanced-telemetry.md](advanced-telemetry.md) e [platform-capabilities.md](platform-capabilities.md). A temporização musical está em [music-scheduler.md](music-scheduler.md); o pipeline de áudio está em [audio-pipeline.md](audio-pipeline.md), DSP em [digital-signal-processing.md](digital-signal-processing.md), dispositivos em [audio-devices.md](audio-devices.md), desempenho em [audio-performance.md](audio-performance.md), e resultados em [validation.md](validation.md).

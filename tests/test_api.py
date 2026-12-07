@@ -4,6 +4,7 @@ import json
 import socket
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -77,6 +78,27 @@ def test_api_includes_initial_coherent_composition_snapshot() -> None:
     assert result["music"]["bpm"] == 80
     assert result["initialized"] is True
     assert result["telemetry"]["metrics"] == []
+
+
+def test_api_includes_only_the_backend_audio_diagnostics_snapshot() -> None:
+    @dataclass(frozen=True)
+    class AudioSnapshot:
+        backend: str
+        state: str
+        underruns: int
+
+    class AudioStub:
+        def get_diagnostics(self) -> AudioSnapshot:
+            return AudioSnapshot("fluidsynth-pcm", "running", 2)
+
+    app = create_app(engine=AudioStub(), monitor=StubMonitor(), config=AppConfig())
+    result = asyncio.run(stats_endpoint(app)())
+
+    assert result["audio"] == {
+        "backend": "fluidsynth-pcm",
+        "state": "running",
+        "underruns": 2,
+    }
 
 
 def test_api_serializes_autonomous_composition_snapshot_for_dashboard() -> None:

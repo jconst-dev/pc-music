@@ -666,4 +666,63 @@ Essa sessão completa foi executada antes de três refinamentos da revisão fina
 | Sessão prolongada, benchmarks e testes | Parcial | Benchmark isolado e uma sessão de referência completa de 1.800 s; falta repetição de 30 min sobre a revisão final e comparação A/B equivalente. 419 testes passaram, 1 teste de socket foi bloqueado pelo sandbox. |
 | Documentação | Atendido | Arquitetura, geração, memória, mapeamento, scheduler, limites e resultados registrados; áudio e Windows seguem pendentes. |
 
-O benchmark isolado usou política neutra explicitamente identificada e não representa telemetria real. As sessões integradas acima usam fontes reais; o sink não gera som. A Fase 8 não foi iniciada.
+O benchmark isolado usou política neutra explicitamente identificada e não representa telemetria real. As sessões integradas acima usam fontes reais; o sink não gera som.
+
+---
+
+## Fase 8 — pipeline PCM e DSP
+
+**Data:** 2026-12-06
+
+**Ambiente:** Ubuntu 24.04.3 em WSL2, x86-64, CPython 3.12.3. Branch local `feat/audio-pipeline`, baseada no `develop` que já contém a Fase 7 (`f2acb7f`). A Fase 8 não foi commitada, enviada, aberta como MR ou mergeada.
+
+### Revalidação da sessão longa da Fase 7
+
+Foi tentado novamente o comando `PYTHONPATH=src ./.venv/bin/python benchmarks/autonomous_session.py --duration-seconds 1800 --startup-timeout-seconds 20` sobre a revisão disponível no início desta fase, que continha a Fase 7 integrada. O processo permaneceu ativo por mais de 30 minutos sem emitir o JSON final previsto pelo script; a execução foi interrompida. Não foi recuperado relatório parcial. Portanto, **não há medições novas reportáveis** de CPU, RSS, tempo de planejamento, eventos, fallbacks, passos pulados, descartes ou estado dos workers para essa tentativa. Ela é inconclusiva e não substitui a sessão histórica completa da Fase 7; tampouco deve ser apresentada como validação prolongada da revisão final.
+
+### Verificações automatizadas
+
+| Verificação | Resultado observado |
+|---|---|
+| `UV_CACHE_DIR=/tmp/pcmusic-uv-cache /tmp/pcmusic-uv/bin/uv lock --check` | Aprovado; resolução do lock consistente com o manifesto. |
+| `uv sync --locked` | Aprovado com o cache temporário. Instalação base; o comando pode remover extras opcionais do ambiente. |
+| `uv sync --locked --extra audio` | Aprovado a partir do PyPI oficial, com hashes do lock; instalados NumPy 2.5.5, Pedalboard 0.9.26, pyFluidSynth 1.4.0, sounddevice 0.5.6, cffi 2.1.1 e pycparser 3.12. |
+| Testes direcionados do pipeline, backend, imports opcionais, aplicação e scheduler | **46 passaram** antes da inclusão dos dois testes de parsing de índice de dispositivo. A suíte completa final abaixo cobre o tree final. Sinais matemáticos são usados apenas como entradas de teste/offline. |
+| `.venv/bin/pytest -q` | **435 passed, 1 skipped, 1 warning**, 3,21 s. O skip é `tests/test_api.py:233`, bloqueado por socket local no sandbox. |
+| `.venv/bin/ruff check .` | Aprovado, sem violações. |
+| `.venv/bin/ruff format --check` nos 21 arquivos Python alterados | Aprovado; todos já formatados. |
+| `git diff --check` | Aprovado, sem whitespace inválido nos arquivos rastreados alterados. |
+
+O skip histórico da suíte completa é `tests/test_api.py`, bloqueado pela política do sandbox ao abrir socket local (`Operation not permitted`). O aviso observado anteriormente provém de importação transitiva depreciada de `opentelemetry._logs` pelo FastAPI; ele não foi atribuído ao código de áudio.
+
+### Benchmark offline de DSP e callback
+
+O benchmark em `benchmarks/audio_pipeline.py` usou seno matemático de 440 Hz, DSP Pedalboard, processador PCM e callback Python em processo. Cada tamanho de bloco foi medido por 1 s sem pacing. Não foram utilizados FluidSynth, SoundFont, dispositivo, sampler ou telemetria. O benchmark não produz nem fornece áudio sintético como fallback de runtime.
+
+| Frames a 44.100 Hz | Orçamento teórico | Blocos | DSP média / p95 / máximo | Callback média / p95 / máximo | Total média / p95 / máximo | CPU de um núcleo | RSS | Underrun / overrun / clipping |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 128 | 2,902 ms | 9.053 | 0,090 / 0,141 / 0,648 ms | 0,005 / 0,007 / 0,213 ms | 0,110 / 0,173 / 0,758 ms | 99,991% | 46.399.488 B | 0 / 0 / 0 |
+| 256 | 5,805 ms | 7.193 | 0,118 / 0,172 / 0,778 ms | 0,005 / 0,007 / 0,132 ms | 0,139 / 0,201 / 0,803 ms | 100,000% | 47.579.136 B | 0 / 0 / 0 |
+| 512 | 11,610 ms | 5.202 | 0,171 / 0,228 / 0,586 ms | 0,005 / 0,007 / 0,081 ms | 0,192 / 0,257 / 0,887 ms | 100,001% | 47.579.136 B | 0 / 0 / 0 |
+| 1.024 | 23,220 ms | 3.066 | 0,301 / 0,426 / 0,797 ms | 0,006 / 0,010 / 0,364 ms | 0,326 / 0,467 / 1,192 ms | 99,997% | 57.802.752 B | 0 / 0 / 0 |
+
+Os p95 de DSP e tempo total por bloco ficaram abaixo do orçamento teórico nesta execução offline. CPU próxima de 100% corresponde ao loop não limitado, não a uma estimativa da carga de reprodução contínua. RSS é observação no fim de cada caso. A janela do callback registra no máximo 4.096 valores. Esses resultados não medem custo de síntese, áudio no callback PortAudio real, dispositivo, telemetria, latência ponta a ponta ou qualidade auditiva.
+
+### Estado de execução e critérios da Fase 8
+
+| Critério | Estado | Evidência e limite |
+|---|---|---|
+| Contratos PCM estéreo float32, comandos MIDI e buffer limitado | Implementado; testes automatizados e ciclo real exercitado | Validação de finitude, limites e formato; a sessão Windows reportou produção e consumo de frames, embora com underruns. |
+| Síntese FluidSynth PCM e propriedade única do sintetizador | Atendido estruturalmente e exercitado no Windows; métricas com ressalva | Sessão real informada de 17 min 17 s; API reportou `fluidsynth-pcm`, worker vivo, sem falha, 45.560.832 frames produzidos e 45.560.320 consumidos. O SoundFont informado foi MuseScore_General.sf2; a cópia local não foi verificada por hash nesta revisão. |
+| DSP stateful, bypass, efeitos e proteção de saída | Testes offline aprovados | Testes matemáticos cobrem efeito, continuidade entre blocos, saída finita e teto. Não mede som reproduzido. |
+| Integração do scheduler com os blocos PCM | Exercitada com ressalvas de temporização | Comandos são aplicados ao gerar bloco; deslocamento sample-accurate não é oferecido. A sessão reportou atraso máximo de 190 ms relativo ao deadline; offsets e duração musical precisam de validação mais isolada. |
+| Mixagem e cinco canais existentes | Parcial | Volume, mute, controles MIDI por canal e saída estéreo agregada. Não há faixas PCM separadas nem efeitos isolados por papel. |
+| Saída PortAudio, seleção/validação de endpoint e falhas | Exercitada em Windows com ressalvas | API reportou o endpoint estéreo Headphones (High Definition Audio Device), estado `running`, 44.100 Hz e latência reportada de 208,980 ms. Versão/build do Windows não informados. |
+| Concorrência, fila, underruns/overruns e encerramento | Parcial na sessão real | Em 17 min 17 s: 127 underruns (1,474 s de silêncio inserido), 3 underflows do dispositivo, 0 overrun, 0 bloco descartado, 0 overflow da fila de comandos, 0 erro de callback. O stream estava vivo no snapshot; encerramento final não foi descrito. |
+| Diagnósticos na API | Implementados e consultados no Windows | `/api/stats` retornou diagnóstico de backend/dispositivo em execução na sessão do usuário. O teste de socket local no sandbox continua ignorado por política de permissões. |
+| Benchmark dos tamanhos 128/256/512/1024 | Atendido para DSP/callback offline | Métricas registradas acima; síntese e hardware são `null`/não medidos. |
+| Sessão de áudio real prolongada | Parcial | Reprodução integrada real informada por 17 min 17 s. Há underruns e underflows; a tentativa de repetir a sessão longa da Fase 7 segue inconclusiva e não teve medições reportáveis. |
+| Validação auditiva | Parcial | O usuário confirmou que está ouvindo som. Não informou o tempo efetivamente ouvido nem se percebeu estalos/cortes. Os 127 underruns e o contador de clipping zero não bastam para concluir qualidade ou continuidade sem falhas. |
+| Suíte completa, Ruff, formatação e whitespace | Atendido com ressalva ambiental | 435 testes passaram; o teste que exige socket local foi ignorado por restrição do sandbox. Ruff, formato dos 21 arquivos Python da alteração e `git diff --check` passaram. |
+
+Não foram usados valores de telemetria simulados, sinais de benchmark no runtime, SoundFonts sem licença identificada nem binários nativos de procedência desconhecida. A sessão Windows e a confirmação auditiva são relatos do usuário, não verificados independentemente nesta máquina. O aceite integral da Fase 8 permanece pendente da investigação dos 127 underruns, dos 3 underflows, do atraso máximo de 190 ms e da avaliação de continuidade/artefatos audíveis. A Fase 9 não foi iniciada.
