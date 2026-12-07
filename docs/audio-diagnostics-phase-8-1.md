@@ -174,3 +174,49 @@ No momento deste relatório, a branch ativa é `feat/audio-diagnostics-8-1`, bas
 | Merge da Fase 8.1 | Bloqueado pela aprovação final do usuário; aguardar aprovação. |
 
 A Fase 9 não foi iniciada.
+
+## 9. Atualização após validação no Windows — 2026-12-06
+
+As observações auditivas e os resultados de comandos Windows abaixo foram relatados pelo usuário; não foram capturados diretamente por este host WSL2.
+
+### Isolamento auditivo
+
+| Condição relatada | Resultado |
+|---|---|
+| Efeitos desligados; Lead mutado | Os estalos desapareceram. |
+| Efeitos desligados; Lead reativado | Os estalos voltaram. |
+| Keys, Pad, Bass ou Drums mutados individualmente | Não houve mudança percebida nos estalos. |
+| Preset efetivo do Lead | `Muted Guitar / Palm Muted Guitar`, conforme informado pelo usuário. |
+| Estado ao final da observação | Efeitos desligados e todos os papéis reativados. |
+
+Isso confirma uma associação auditiva forte com o papel Lead e o preset informado naquela sessão. Ainda não distingue defeito de eventos MIDI, retrigger/liberação, envelope/transiente do preset ou outro comportamento específico da voz; portanto, a causa técnica interna permanece aberta. A origem por papel, porém, está identificada para a configuração avaliada.
+
+### Testes Windows e correções locais
+
+O usuário informou que `uv sync --locked --extra audio` e Ruff passaram no Windows. Pytest reportou **445 aprovados e 1 falha** em `memory.page_faults.per_second`: o teste fornece um `vmstat` temporário, mas o coletor ignorava esse arquivo fora de POSIX devido à verificação de `os.name`.
+
+Nesta cópia, o coletor agora usa a presença do arquivo sob `proc_root` para decidir se consegue ler o fixture. Sem `vmstat` — como no Windows nativo sem `/proc` — os contadores continuam marcados como não suportados. A suíte completa WSL2 após essa correção passou: **445 passaram, 1 ignorado** (socket local bloqueado pelo sandbox), com um aviso transitivo de depreciação. Ruff e `git diff --check` passaram. A correção ainda precisa ser puxada e executada no Windows para confirmar o resultado nativo.
+
+O usuário também relatou uma correção local para as rotas de diagnóstico HTTP. Nesta cópia, `Request` e `HTMLResponse` foram importados no escopo do módulo, e o teste verifica que as operações OpenAPI não exponham um parâmetro de consulta `request`. O teste direcionado passou e a suíte completa WSL2 passou. A reprodução real das chamadas HTTP e do controle de mute no Windows após essa alteração ainda está pendente.
+
+### Cenários ainda não avaliados
+
+- A amostra inicial marcou CPU em 70%; não foi considerada uma janela ociosa válida.
+- A pergunta sobre atividade pesada no computador segue sem resposta; não foi inferida nem simulada.
+- Compilação, download, jogo e retorno ao ócio não foram observados nesta validação.
+- A resposta musical à telemetria permanece não avaliada.
+- A sessão integrada de 30 minutos e seus contadores antes/depois não foram fornecidos.
+
+### Estado desta atualização
+
+Na cópia WSL2, a branch permanece `feat/audio-diagnostics-8-1`, originada do commit `a2ecb4c`. As correções de API, teste e coletor estão locais e sem commit; a atualização deste relatório também está sem commit. Os arquivos históricos não rastreados `HARDWARE_PULSE_DEVELOPMENT_PLAN.md` e `docs/baseline-validation.md` não foram alterados. Nenhum merge foi feito e a Fase 9 não foi iniciada.
+
+| Critério F8.1 | Estado atualizado |
+|---|---|
+| Identificar o papel associado aos estalos | Parcialmente atendido: Lead/preset correlacionados por avaliação auditiva relatada; mecanismo técnico específico ainda não isolado. |
+| Pytest sem falhas no Windows | Pendente de nova execução Windows após a correção do coletor. |
+| Rotas de diagnóstico HTTP funcionais no Windows | Correção e regressão adicionadas nesta cópia; nova execução nativa ainda pendente. |
+| Isolar efeitos e comparar auditivamente | Bypass estava ativo durante o isolamento dos papéis; comparação individual de efeitos não foi relatada. |
+| Resposta à telemetria | Pendente. |
+| Sessão de referência de 30 minutos, zero underruns/underflows e encerramento limpo | Pendente. |
+| Aprovação e merge da Fase 8.1 | Pendente de aprovação explícita; nenhum merge realizado. |

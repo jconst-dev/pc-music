@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from starlette.requests import Request
+from starlette.responses import HTMLResponse
+
 from hardware_pulse.config import AppConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
 from hardware_pulse.telemetry.sampler import TelemetrySampler
@@ -27,8 +30,7 @@ def create_app(
 ) -> Any:
     """Build the API explicitly so package imports do not require audio devices."""
     try:
-        from fastapi import FastAPI, HTTPException, Request
-        from fastapi.responses import HTMLResponse
+        from fastapi import FastAPI, HTTPException
         from fastapi.staticfiles import StaticFiles
     except ImportError as exc:
         raise RuntimeError(

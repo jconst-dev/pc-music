@@ -288,6 +288,18 @@ def test_local_audio_diagnostic_api_exposes_role_and_effect_controls() -> None:
         config=config,
     )
 
+    openapi = app.openapi()
+    operations = (
+        openapi["paths"]["/api/audio/diagnostics"]["get"],
+        openapi["paths"]["/api/audio/diagnostics/roles/{instrument}"]["put"],
+        openapi["paths"]["/api/audio/diagnostics/effects"]["put"],
+    )
+    assert all(
+        parameter.get("name") != "request"
+        for operation in operations
+        for parameter in operation.get("parameters", [])
+    )
+
     get_endpoint = next(
         route.endpoint
         for route in app.routes
