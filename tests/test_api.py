@@ -549,12 +549,24 @@ def make_api_request(method, path, body=None, *, headers=None, client=("127.0.0.
 
 
 def test_dashboard_uses_safe_dom_apis_for_environment_strings() -> None:
-    script = (Path(__file__).resolve().parents[1] / "src/hardware_pulse/web/script.js").read_text(
-        encoding="utf-8"
-    )
+    web = Path(__file__).resolve().parents[1] / "src/hardware_pulse/web"
+    scripts = {path.name: path.read_text(encoding="utf-8") for path in web.rglob("*.js")}
+    assert {"main.js", "api.js", "dom.js", "charts.js"} <= set(scripts)
+    combined = "\n".join(scripts.values())
 
-    assert "innerHTML" not in script
-    assert "textContent" in script
-    assert "replaceChildren" in script
-    assert "music.mode === 'autonomous'" in script
-    assert "dimensions_used" in script
+    for unsafe in (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+    ):
+        assert unsafe not in combined, unsafe
+    assert "textContent" in combined
+    assert "replaceChildren" in combined
+    assert "dimensions_used" in combined
+    # No CDN or external service: every asset and request is same-origin.
+    for path in [*web.rglob("*.js"), *web.rglob("*.html"), *web.rglob("*.css")]:
+        text = path.read_text(encoding="utf-8")
+        assert "http://" not in text and "https://" not in text, path.name

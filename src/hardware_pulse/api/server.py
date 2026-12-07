@@ -66,7 +66,7 @@ def create_app(
         return HTMLResponse(content=index_path.read_text(encoding="utf-8"))
 
     @app.get("/api/stats")
-    async def get_stats() -> dict[str, Any]:
+    async def get_stats(telemetry: bool = True, compact: bool = False) -> dict[str, Any]:
         try:
             active_monitor = app.state.monitor
             active_composer = app.state.composer
@@ -77,7 +77,7 @@ def create_app(
             now_monotonic = getattr(active_monitor, "clock", time.monotonic)()
             result = {
                 "initialized": snapshot.snapshot_id > 0,
-                "telemetry": snapshot.to_dict(now_monotonic),
+                "telemetry": snapshot.to_dict(now_monotonic) if telemetry else None,
             }
             audio_diagnostics = getattr(app.state.engine, "get_diagnostics", None)
             if callable(audio_diagnostics):
@@ -129,6 +129,11 @@ def create_app(
                             max(now_monotonic, mapping_snapshot.created_monotonic)
                         )
                     )
+                    mapping = result["musical_mapping"]
+                    if compact and mapping is not None:
+                        # Dashboard polling: keep dimensions, summarise bulky detail.
+                        for key in ("features", "normalized_signals", "rejections"):
+                            mapping[f"{key}_count"] = len(mapping.pop(key, None) or ())
             return result
         except Exception as exc:
             logger.exception("Falha ao atender /api/stats.")
@@ -145,6 +150,17 @@ def create_app(
             client_is_loopback = client_host == "localhost"
         if not client_is_loopback:
             raise HTTPException(status_code=403, detail="Controle disponível somente localmente.")
+        # DNS rebinding: a same-origin GET from a rebound page carries no Origin,
+        # but its Host header names the attacker's domain.
+        host_name = request.url.hostname
+        try:
+            host_is_loopback = (
+                host_name == "localhost" or ipaddress.ip_address(host_name).is_loopback
+            )
+        except (TypeError, ValueError):
+            host_is_loopback = False
+        if not host_is_loopback:
+            raise HTTPException(status_code=403, detail="Host de controle inválido.")
         origin = request.headers.get("origin")
         if origin:
             parsed = urlparse(origin)
@@ -453,6 +469,10 @@ def create_app(
                 media_type="audio/wav",
                 headers={"Content-Disposition": f'inline; filename="{path.name}"'},
             )
+
+    from hardware_pulse.api.dashboard import register_dashboard_routes
+
+    register_dashboard_routes(app, settings, require_local_control_request)
 
     return app
 

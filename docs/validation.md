@@ -1125,3 +1125,61 @@ não validam qualidade auditiva.
   `uv`.
 - **Regressões registradas:** planejamento por frase e atraso p95 do scheduler,
   ambos com causa não isolada.
+
+## Fase 12 — dashboard, controles e experiência do usuário
+
+Ambiente: Ubuntu 24.04 em WSL2, CPython 3.12, `.venv` do projeto (`uv` ausente do
+PATH). Navegador: Chromium headless shell 1248 via playwright-core 1.57 (Node do
+driver Playwright). O áudio ficou **desativado** (`PC_MUSIC_AUDIO_BACKEND=disabled`)
+porque não há dispositivo validado no WSL. Medidores, forma de onda e espectro
+foram verificados só por teste unitário com bloco PCM sintético e pelo estado
+"indisponível" no navegador. Não houve validação com áudio real.
+
+### Testes automatizados
+
+| Verificação | Resultado |
+|---|---|
+| `pytest` (suíte inteira) | 663 passaram |
+| `tests/test_dashboard.py` | contratos, validação, segurança (origem, cliente remoto, Host/DNS rebinding, corpo grande), mixer (ids estáveis, só canais alterados, mute em `AudioEngine` real com synth falso solta a nota e bloqueia novas), playback, histórico sem interpolação, PCM, linha do tempo limitada, ajustes de longo prazo |
+| `tests/browser/dashboard_browser_test.cjs` | 20/20 em Chromium real: 8 áreas, 12 dimensões, nenhum valor exibido para métrica não disponível, pausa/retomada/parada confirmadas pela API, volume e mudo, solo/mute do mixer conferidos em `/api/mixer`, catálogo (128 programas, percussão, filtro de família = 8), eventos despachados, limiter protegido, nenhuma requisição externa, 390 px sem overflow, nenhum erro de console |
+| Capturas | `docs/screenshots/phase12/` (geradas pelo teste de navegador contra o servidor real) |
+
+### Sessões de 30 min, telemetria real, gêneros automáticos + longo prazo
+
+As duas sessões rodaram em sequência, sem carga paralela. CPU e RSS foram lidos
+de `/proc` fora do servidor. As duas fizeram uma requisição a `/api/performance`
+a cada 10 s. Na sessão "com dashboard", um Chromium headless manteve o painel
+aberto e trocou de área a cada 20 s (89 trocas), exercitando todos os pollers.
+
+| Métrica | Sem dashboard | Com dashboard |
+|---|---|---|
+| Duração / amostras | 1.800,9 s / 180 | 1.800,8 s / 180 |
+| CPU do processo (% de um núcleo) média / p95 / máx | 10,61 / 12,49 / 14,39 | 11,32 / 12,70 / 13,89 |
+| RSS inicial → máximo | 62,6 → 81,0 MB | 65,8 → 84,3 MB |
+| Crescimento de RSS na 2ª metade | 0,39 MB | 0,26 MB |
+| Note-ons / note-offs (5 ativas ao fim) | 4.588 / 4.583 | 4.592 / 4.587 |
+| Note-ons atrasados descartados | **4** | **4** |
+| Atraso de despacho p95 / máx | 1,96 / 96,7 ms | 2,64 / 115,5 ms |
+| Passos agendados / pulados | 7.901 / 0 | 7.902 / 0 |
+| Planejamento por frase p50 / p95 / máx | 6,6 / 15,8 / 28,1 ms | 6,3 / 12,4 / 23,8 ms |
+| Lacunas / falhas de planejamento | 0 / 0 | 0 / 0 |
+| Composições iniciadas / concluídas | 9 / 8 | 9 / 8 |
+| `/api/performance` p95 | 8,4 ms | 9,5 ms |
+| Navegador: requisições / falhas / erros de console | — | 4.492 / 0 / 0 |
+| Navegador: heap JS primeiro → último | — | 9,5 → 4,7 MB (sem crescimento) |
+| Navegador: nós DOM máx | — | 4.015 |
+
+Leitura:
+- O painel aberto custou cerca de **+0,7 ponto percentual** de CPU de um núcleo
+  em média, e o RSS teve o mesmo perfil (o deslocamento de ~3 MB está presente
+  desde o início). Não houve crescimento de memória na segunda metade em
+  nenhum dos dois casos.
+- Os **4 note-ons descartados e máximos de ~100 ms aparecem também sem o
+  dashboard**, portanto não são causados por ele. Isso confirma que a possível
+  regressão de atraso registrada na F11 continua presente sem carga paralela.
+  A causa segue não isolada.
+- O p95 de atraso foi um pouco maior com o painel (2,64 contra 1,96 ms). Com
+  uma única execução de cada, isso não distingue efeito do painel de variação
+  entre execuções.
+
+Ferramentas: `tools/phase12_session.py` e `tools/phase12_dashboard_driver.cjs`.

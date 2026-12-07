@@ -38,7 +38,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-hardware_pulse = ["web/*.html", "web/*.js", "web/*.css"]
+hardware_pulse = ["web/*.html", "web/js/*.js", "web/js/views/*.js", "web/css/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

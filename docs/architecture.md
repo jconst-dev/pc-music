@@ -151,3 +151,43 @@ continua responsável pelas decisões locais. O sequenciador, o scheduler, o wor
 de áudio e os diagnósticos não mudaram. A F9 continua exclusiva com F10/F11; a
 análise que justifica isso está em `docs/long-form-composition.md` §1. Módulos:
 `identity`, `forms`, `themes`, `tonal`, `tension`, `director` e `engine`.
+
+## Fase 12 — dashboard, controles e experiência do usuário
+
+O painel passou a ser um frontend modular (ES modules nativos, sem framework,
+sem CDN) com oito áreas: visão geral, monitor de hardware, estúdio de
+composição, mapeamento musical, mixer de instrumentos, motor de áudio,
+diagnóstico e configurações. Detalhes em
+[frontend-architecture.md](frontend-architecture.md), contratos em
+[dashboard-api.md](dashboard-api.md) e uso em
+[dashboard-guide.md](dashboard-guide.md).
+
+Serviços novos no backend, todos montados por `ApplicationRuntime` e presos ao
+compositor como atributos (`event_timeline`, `line_mixer`,
+`playback_controller`):
+
+- `music/event_timeline.py` — `EventTimeline`: registro limitado (600) dos
+  eventos entregues pelo sequenciador ao scheduler. O `event_observer` do
+  sequenciador agora sempre existe; ele alimenta a linha do tempo e, se
+  habilitado, o diagnóstico de eventos da F8.1.
+- `music/mixer.py` — `LineMixer`: ids estáveis `line:<papel>`, mute/solo por
+  canal MIDI via `AudioEngine.set_channel_muted` (thread dona do
+  sintetizador, solta as notas do canal), overrides de CC7/CC10 aplicados pelo
+  compositor a partir do próximo passo. Com F9, delega à orquestração.
+- `music/playback.py` — `PlaybackController`: play/pause/resume/stop sobre o
+  sequenciador; o estado é sempre lido do scheduler e do áudio.
+- `AudioEngine`: guarda os 8 últimos blocos PCM pós-DSP e 1200 pares
+  (pico, RMS) em `deque` limitados no produtor; expõe
+  `get_pcm_observation`, `active_notes_by_channel`, `channel_program_details`,
+  `muted_channels` e `current_controls`. FFT e envelope são calculados na
+  requisição HTTP, nunca no callback.
+- `GenreComposerEngine`: `set_channel_mix_override` e `peek_planned`
+  (eventos planejados ainda não despachados).
+- `LongFormComposerEngine`: `get_longform_settings`/`update_longform_settings`
+  com o momento de aplicação de cada campo, e `cancel_genre_transition`.
+- `api/dashboard.py`: as rotas novas, todas locais (cliente loopback, `Host`
+  loopback contra DNS rebinding, `Origin` igual ao host quando presente),
+  com corpo limitado e validação antes de aplicar.
+
+Scheduler, sequenciador, worker de áudio, DSP e captura F8.1 mantêm os mesmos
+contratos. Uma única thread continua dona do FluidSynth.
