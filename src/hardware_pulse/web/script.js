@@ -5,6 +5,7 @@ let requestPending = false;
 let diagnosticControlsReady = false;
 let diagnosticSessionPending = false;
 let orchestrationControlsReady = false;
+let genreControlsReady = false;
 
 const diagnosticRoles = ['keys', 'pad', 'bass', 'lead', 'drums'];
 const diagnosticEffects = ['compressor', 'lowpass', 'distortion', 'bitcrusher', 'delay', 'reverb', 'limiter'];
@@ -119,6 +120,7 @@ function updateUI(data) {
     updateAdvancedTelemetry(snapshot);
     updateMusicalMapping(data.musical_mapping);
     updateOrchestration(data.orchestration);
+    updateGenre(data.genre);
     updateAudioDiagnostics(
         data.audio_diagnostics, data.musical_events, data.scheduler, data.sequencer,
     );
@@ -196,6 +198,76 @@ function updateOrchestration(orchestration) {
         ];
     });
     renderRows('orchestration-instruments', instrumentRows);
+}
+
+function initializeGenreControls() {
+    if (genreControlsReady) return;
+    genreControlsReady = true;
+    document.getElementById('genre-apply-manual')?.addEventListener('click', () => sendGenreRequest({
+        mode: 'manual', genre: document.getElementById('genre-select').value,
+    }));
+    document.getElementById('genre-apply-auto')?.addEventListener('click', () => sendGenreRequest({
+        mode: 'auto', allowed: [],
+    }));
+}
+
+function updateGenre(genre) {
+    const panel = document.getElementById('genre-panel');
+    if (!panel) return;
+    panel.hidden = !genre?.enabled;
+    if (!genre?.enabled) return;
+    initializeGenreControls();
+    const phrase = genre.phrase;
+    text('genre-mode', `${genre.mode} · ${genre.selected_genre}`);
+    if (!phrase) {
+        renderRows('genre-summary', [['Estado', 'aguardando primeira frase planejada']]);
+        renderRows('genre-roles', []);
+        return;
+    }
+    const chord = phrase.chord || {};
+    const formation = phrase.formation || {};
+    const planning = genre.planning?.total_seconds || {};
+    const decision = (genre.recent_decisions || []).slice(-1)[0];
+    renderRows('genre-summary', [
+        ['Gênero tocando / permitidos', `${phrase.genre_label} · ${(genre.allowed || []).join(', ')}`],
+        ['Tonalidade e compasso', `${phrase.key} · ${phrase.meter} (${phrase.grouping}, ${phrase.meter_kind}, ${phrase.subdivision})`],
+        ['Andamento', `${Number(phrase.pulse_bpm).toFixed(1)} BPM em ${phrase.tempo_unit} = ${phrase.quarter_bpm} semínimas/min`],
+        ['Ritmo', `swing ${phrase.swing} · polirritmia ${phrase.polyrhythm ?? 'nenhuma'}`],
+        ['Acorde atual', `${chord.symbol} (${chord.roman}, ${chord.function}) · extensões ${(chord.extensions || []).join(', ') || 'nenhuma'} · recurso ${chord.device ?? 'diatônico'}`],
+        ['Progressão da frase', (phrase.progression || []).join(' → ')],
+        ['Formação', `${(formation.active_roles || []).join(', ')} · mín/pref/máx ${formation.minimum}/${formation.preferred}/${formation.maximum}${formation.solo ? ' · solo intencional' : ''}${formation.sparse ? ' · esparsa' : ''}`],
+        ['Razões da formação', (formation.reasons || []).join('; ')],
+        ['Decisão de gênero', decision ? decision.reasons.join('; ') : 'sem decisão registrada'],
+        ['Articulações', Object.entries(phrase.articulations || {}).map(([k, v]) => `${k} ${v}`).join(' · ') || 'nenhuma'],
+        ['Repetição e motivo', `transformação ${phrase.melody?.motif_transformation ?? 'n/d'} · ${JSON.stringify(phrase.line_stats || {})}`],
+        ['Descartes por motivo', JSON.stringify(phrase.discards || {})],
+        ['Telemetria', genre.telemetry_neutral ? 'sem dimensões elegíveis: política neutra explícita' : (genre.dimensions_used || []).join(', ')],
+        ['Planejamento', `p50/p95/p99/máx ${planning.p50_ms ?? 0}/${planning.p95_ms ?? 0}/${planning.p99_ms ?? 0}/${planning.max_ms ?? 0} ms · falhas ${genre.failures} · lacunas ${genre.planning_gaps}`],
+    ]);
+    renderRows('genre-roles', (phrase.roles || []).map((role) => [
+        `${role.role}${role.active ? '' : ' (inativo)'}`,
+        `${role.function} · ${role.strategy} · canal ${role.channel_0_based + 1} · programa ${role.program_index_0_based ?? 'percussão GM'} (não verificado)`,
+    ]));
+}
+
+async function sendGenreRequest(payload) {
+    const feedback = document.getElementById('genre-feedback');
+    if (feedback) feedback.textContent = 'Enviando seleção…';
+    try {
+        const response = await fetch('/api/genre', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+        if (feedback) feedback.textContent = `Seleção aceita; vale a partir do passo ${result.applies_from_step}.`;
+        return result;
+    } catch (error) {
+        console.error('Falha na seleção de gênero:', error);
+        if (feedback) feedback.textContent = `Seleção não aplicada: ${error.message}`;
+        return null;
+    }
 }
 
 async function sendOrchestrationRequest(path, payload) {

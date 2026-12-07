@@ -1,0 +1,263 @@
+"""Plan one complete multi-line genre phrase ahead of the scheduler."""
+
+from __future__ import annotations
+
+import random
+import time
+from dataclasses import dataclass, field
+
+from hardware_pulse.music.genres.articulation import (
+    PIZZICATO_PROGRAM,
+    STRING_PROGRAMS,
+    RenderedNote,
+    choose_expressive_articulations,
+    enforce_limits,
+    humanize,
+    realize,
+    split_adjustments,
+)
+from hardware_pulse.music.genres.formation import FormationDecision, decide_formation
+from hardware_pulse.music.genres.harmony import (
+    HarmonySlot,
+    apply_pedal,
+    plan_skeleton,
+    reharmonize,
+)
+from hardware_pulse.music.genres.lines import (
+    LineNote,
+    Motif,
+    PhraseFrame,
+    compose_arpeggio,
+    compose_bass,
+    compose_counter,
+    compose_drums,
+    compose_harmony,
+    compose_melody,
+    compose_pad,
+    compose_reinforcement,
+    compose_timpani,
+)
+from hardware_pulse.music.genres.profiles import GenreProfile
+from hardware_pulse.music.genres.timing import Meter
+from hardware_pulse.music.theory import KeyContext
+
+ROLE_VOICE_LIMITS = {
+    "melody": 2,
+    "counter": 2,
+    "harmony": 6,
+    "pad": 4,
+    "bass": 1,
+    "arpeggio": 2,
+    "reinforcement": 4,
+    "timpani": 1,
+    "drums": 6,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class GenrePhrase:
+    genre: str
+    key: KeyContext
+    meter: Meter
+    quarter_bpm: int
+    measures: int
+    slots: tuple[HarmonySlot, ...]
+    notes: tuple[RenderedNote, ...]
+    formation: FormationDecision
+    programs: dict[str, int]
+    motif: Motif | None
+    last_melody_pitch: int | None
+    last_bass_pitch: int | None
+    harmony_info: dict[str, object]
+    reharmonization: tuple[dict[str, object], ...]
+    melody_info: dict[str, object]
+    articulations: dict[str, int]
+    discards: dict[str, int]
+    adjustments: dict[str, int]
+    line_stats: dict[str, int]
+    polyrhythm: tuple[int, int] | None
+    swing: str
+    candidates: int
+    operations: int
+    timings: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def total_ticks(self) -> int:
+        return self.measures * self.meter.bar_ticks
+
+
+def plan_genre_phrase(
+    *,
+    genre: GenreProfile,
+    key: KeyContext,
+    meter: Meter,
+    quarter_bpm: int,
+    measures: int,
+    dims: dict[str, float],
+    neutral: bool,
+    programs: dict[str, int],
+    rng: random.Random,
+    humanize_seed: int,
+    phrase_index: int,
+    previous_degrees: tuple[int, ...] = (),
+    previous_motif: Motif | None = None,
+    previous_melody_pitch: int | None = None,
+    previous_bass_pitch: int | None = None,
+    previous_role_count: int | None = None,
+    maximum_polyphony: int = 32,
+) -> GenrePhrase:
+    timings: dict[str, float] = {}
+    started = time.perf_counter()
+    formation = decide_formation(
+        genre, dims, neutral=neutral, previous_count=previous_role_count, rng=rng
+    )
+    active = set(formation.active_roles)
+    complexity = dims.get("harmonic_complexity", 0.5)
+    tension = dims.get("tension", 0.5)
+    phrase_role = "antecedent" if phrase_index % 2 == 0 else "consequent"
+    slots, harmony_info = plan_skeleton(
+        key,
+        meter,
+        measures,
+        genre.harmony,
+        complexity=complexity,
+        tension=tension,
+        previous_degrees=previous_degrees,
+        phrase_role=phrase_role,
+        rng=rng,
+    )
+    bass_spec = genre.role("bass")
+    pedal = None
+    if (
+        bass_spec is not None
+        and bass_spec.strategy != "walking"
+        and rng.random() < genre.harmony.pedal_probability * (0.5 + dims.get("stability", 0.5))
+    ):
+        pedal = key.tonic.pitch_class if rng.random() < 0.7 else (key.tonic.pitch_class + 7) % 12
+        slots = apply_pedal(key, slots, pedal)
+    harmony_info = {**harmony_info, "pedal_pc": pedal, "phrase_role": phrase_role}
+    timings["harmony_skeleton_seconds"] = time.perf_counter() - started
+
+    polyrhythm = None
+    syncopation = dims.get("syncopation", 0.5)
+    if genre.rhythm.polyrhythms and rng.random() < 0.3 + 0.5 * max(syncopation, complexity):
+        polyrhythm = rng.choice(genre.rhythm.polyrhythms)
+    frame = PhraseFrame(genre, key, meter, measures, slots, dict(dims), rng, True, polyrhythm)
+
+    mark = time.perf_counter()
+    notes: list[LineNote] = []
+    kicks: tuple[int, ...] = ()
+    drums = genre.role("drums")
+    if drums is not None and "drums" in active:
+        drum_notes, kicks = compose_drums(frame, drums)
+        notes.extend(drum_notes)
+    timings["rhythm_seconds"] = time.perf_counter() - mark
+
+    mark = time.perf_counter()
+    melody_spec = genre.role("melody")
+    melody: list[LineNote] = []
+    motif = previous_motif
+    melody_info: dict[str, object] = {}
+    if melody_spec is not None and "melody" in active:
+        melody, motif, melody_info = compose_melody(
+            frame, melody_spec, previous_melody_pitch, previous_motif
+        )
+        melody = choose_expressive_articulations(frame, melody, melody_spec.articulations)
+    timings["melody_seconds"] = time.perf_counter() - mark
+
+    mark = time.perf_counter()
+    weighted = tuple(
+        (note.tick, note.pitch, meter.accent_weight(note.tick % meter.bar_ticks)) for note in melody
+    )
+    final_slots, reharm, reharm_candidates = reharmonize(
+        slots, weighted, genre.harmony, complexity=complexity, rng=rng
+    )
+    frame.slots = final_slots
+    timings["reharmonization_seconds"] = time.perf_counter() - mark
+
+    mark = time.perf_counter()
+    notes.extend(melody)
+    last_bass = previous_bass_pitch
+    for spec in genre.roles:
+        if spec.role not in active or spec.role in {"drums", "melody"}:
+            continue
+        if spec.role == "harmony":
+            notes.extend(compose_harmony(frame, spec, melody))
+        elif spec.role == "pad":
+            notes.extend(compose_pad(frame, spec))
+        elif spec.role == "bass":
+            bass_notes = compose_bass(frame, spec, kicks, previous_bass_pitch)
+            if bass_notes:
+                last_bass = bass_notes[-1].pitch
+            notes.extend(bass_notes)
+        elif spec.role == "counter":
+            notes.extend(compose_counter(frame, spec, melody))
+        elif spec.role == "arpeggio":
+            notes.extend(compose_arpeggio(frame, spec))
+        elif spec.role == "reinforcement":
+            notes.extend(compose_reinforcement(frame, spec, melody))
+        elif spec.role == "timpani":
+            notes.extend(compose_timpani(frame, spec))
+    timings["orchestration_seconds"] = time.perf_counter() - mark
+
+    mark = time.perf_counter()
+    phrase_programs = dict(programs)
+    harmony_spec = genre.role("harmony")
+    if (
+        harmony_spec is not None
+        and phrase_programs.get("harmony") in STRING_PROGRAMS
+        and any(note.role == "harmony" and note.articulation == "pizzicato" for note in notes)
+    ):
+        phrase_programs["harmony"] = PIZZICATO_PROGRAM
+    realized, articulations = realize(frame, notes, key.scale.pitch_classes)
+    if phrase_programs.get("harmony") != PIZZICATO_PROGRAM:
+        pizz = articulations.pop("pizzicato:preset", 0)
+        if pizz:
+            articulations["pizzicato:fallback_duration"] = pizz
+    shaped = humanize(frame, realized, seed=humanize_seed)
+    roles = {spec.role: spec for spec in genre.roles}
+    final, limit_counts = enforce_limits(
+        shaped,
+        total_ticks=frame.total_ticks,
+        channels={name: spec.channel for name, spec in roles.items()},
+        registers={name: spec.register for name, spec in roles.items()},
+        percussion_roles=frozenset(name for name, spec in roles.items() if spec.percussion),
+        maximum_polyphony=maximum_polyphony,
+        role_voice_limits=ROLE_VOICE_LIMITS,
+        role_priority={name: spec.priority for name, spec in roles.items()},
+    )
+    discards, adjustments = split_adjustments(limit_counts)
+    timings["articulation_seconds"] = time.perf_counter() - mark
+    timings["total_seconds"] = time.perf_counter() - started
+    melody_final = [note for note in final if note.role == "melody"]
+    candidates = (
+        int(harmony_info.get("candidates", 0))
+        + int(melody_info.get("candidates", 0))
+        + reharm_candidates
+    )
+    return GenrePhrase(
+        genre=genre.name,
+        key=key,
+        meter=meter,
+        quarter_bpm=quarter_bpm,
+        measures=measures,
+        slots=final_slots,
+        notes=tuple(final),
+        formation=formation,
+        programs={role: phrase_programs[role] for role in active if role in phrase_programs},
+        motif=motif,
+        last_melody_pitch=melody_final[-1].pitch if melody_final else previous_melody_pitch,
+        last_bass_pitch=last_bass,
+        harmony_info=harmony_info,
+        reharmonization=tuple(reharm),
+        melody_info=melody_info,
+        articulations=articulations,
+        discards=discards,
+        adjustments=adjustments,
+        line_stats=dict(frame.stats),
+        polyrhythm=polyrhythm,
+        swing=str(genre.rhythm.swing) if meter.subdivision == "binary" else "1/2",
+        candidates=candidates,
+        operations=candidates + len(notes),
+        timings=timings,
+    )

@@ -460,6 +460,49 @@ class OrchestrationConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class GenreConfig:
+    """Opt-in Phase 10 genre composer (requires the autonomous composer mode)."""
+
+    enabled: bool = False
+    mode: str = "manual"
+    genre: str = "lofi"
+    allowed: tuple[str, ...] = ()
+    minimum_dwell_phrases: int = 4
+    hysteresis: float = 0.08
+    maximum_polyphony: int = 32
+    meter: str = ""
+    grouping: tuple[int, ...] = ()
+    pulse_bpm: int = 0
+
+    def __post_init__(self) -> None:
+        from hardware_pulse.music.genres.profiles import GENRE_NAMES
+        from hardware_pulse.music.genres.timing import Meter
+
+        if not isinstance(self.enabled, bool):
+            raise ConfigurationError("PC_MUSIC_GENRES_ENABLED precisa ser booleano.")
+        if self.mode not in {"manual", "auto"}:
+            raise ConfigurationError("PC_MUSIC_GENRE_MODE deve ser manual ou auto.")
+        names = (self.genre, *self.allowed)
+        if any(name not in GENRE_NAMES for name in names):
+            raise ConfigurationError(f"Gênero desconhecido; use um de {', '.join(GENRE_NAMES)}.")
+        if not 1 <= self.minimum_dwell_phrases <= 64:
+            raise ConfigurationError("PC_MUSIC_GENRE_MIN_DWELL_PHRASES deve estar entre 1 e 64.")
+        if not 0.0 <= self.hysteresis <= 1.0:
+            raise ConfigurationError("PC_MUSIC_GENRE_HYSTERESIS deve estar entre 0 e 1.")
+        if not 4 <= self.maximum_polyphony <= 64:
+            raise ConfigurationError("PC_MUSIC_GENRE_MAX_POLYPHONY deve estar entre 4 e 64.")
+        if self.pulse_bpm and not 30 <= self.pulse_bpm <= 240:
+            raise ConfigurationError("PC_MUSIC_GENRE_BPM deve ser 0 (automático) ou 30–240.")
+        if self.meter:
+            try:
+                Meter.parse(self.meter, self.grouping or None)
+            except ValueError as exc:
+                raise ConfigurationError(str(exc)) from exc
+        elif self.grouping:
+            raise ConfigurationError("PC_MUSIC_GENRE_GROUPING exige PC_MUSIC_GENRE_METER.")
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     host: str = "127.0.0.1"
     port: int = 8321
@@ -482,6 +525,7 @@ class AppConfig:
     musical_mapping: MusicalMappingConfig = MusicalMappingConfig()
     composition: CompositionConfig = CompositionConfig()
     orchestration: OrchestrationConfig = OrchestrationConfig()
+    genres: GenreConfig = GenreConfig()
     logging_level: str = "INFO"
     music: MusicConfig = MusicConfig()
     resource_root: Path = Path(__file__).resolve().parent
@@ -556,6 +600,17 @@ class AppConfig:
         if self.orchestration.enabled and self.composition.mode != "autonomous":
             raise ConfigurationError(
                 "A orquestração avançada exige PC_MUSIC_COMPOSER_MODE=autonomous."
+            )
+        if not isinstance(self.genres, GenreConfig):
+            raise ConfigurationError("genres precisa ser GenreConfig.")
+        if self.genres.enabled and self.composition.mode != "autonomous":
+            raise ConfigurationError(
+                "Os gêneros da Fase 10 exigem PC_MUSIC_COMPOSER_MODE=autonomous."
+            )
+        if self.genres.enabled and self.orchestration.enabled:
+            raise ConfigurationError(
+                "PC_MUSIC_GENRES_ENABLED e PC_MUSIC_ORCHESTRATION_ENABLED são exclusivos: "
+                "o compositor de gêneros já atribui programas e canais."
             )
         allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.logging_level.upper() not in allowed_levels:
@@ -655,6 +710,25 @@ class AppConfig:
                 allowed_families=tuple(
                     name.strip() for name in family_setting.split(",") if name.strip()
                 ),
+            )
+            genre_grouping = (values.get("PC_MUSIC_GENRE_GROUPING") or "").strip()
+            genres = GenreConfig(
+                enabled=_parse_bool(
+                    values.get("PC_MUSIC_GENRES_ENABLED", "false"), "PC_MUSIC_GENRES_ENABLED"
+                ),
+                mode=values.get("PC_MUSIC_GENRE_MODE", "manual").strip().lower(),
+                genre=values.get("PC_MUSIC_GENRE", "lofi").strip().lower(),
+                allowed=tuple(
+                    name.strip().lower()
+                    for name in values.get("PC_MUSIC_GENRE_ALLOWED", "").split(",")
+                    if name.strip()
+                ),
+                minimum_dwell_phrases=int(values.get("PC_MUSIC_GENRE_MIN_DWELL_PHRASES", "4")),
+                hysteresis=float(values.get("PC_MUSIC_GENRE_HYSTERESIS", "0.08")),
+                maximum_polyphony=int(values.get("PC_MUSIC_GENRE_MAX_POLYPHONY", "32")),
+                meter=(values.get("PC_MUSIC_GENRE_METER") or "").strip(),
+                grouping=tuple(int(item) for item in genre_grouping.split("+") if item.strip()),
+                pulse_bpm=int(values.get("PC_MUSIC_GENRE_BPM", "0")),
             )
             telemetry_names = {
                 "cpu_seconds": "CPU",
@@ -812,6 +886,7 @@ class AppConfig:
             musical_mapping=musical_mapping,
             composition=composition,
             orchestration=orchestration,
+            genres=genres,
             logging_level=values.get("PC_MUSIC_LOG_LEVEL", "INFO").strip().upper(),
             music=MusicConfig(bpm=bpm),
             resource_root=root,

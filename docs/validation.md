@@ -888,3 +888,81 @@ Assim, a implementação de software e a sessão headless estão documentadas, m
 **o aceite integral da Fase 9 permanece pendente** de revisão humana, validação
 nativa e decisão sobre a expansão real dos papéis musicais. Nenhuma Fase 10 foi
 iniciada.
+
+## Fase 10 — gêneros musicais avançados
+
+**Data:** 2026-12-07. **Ambiente:** WSL2, Python 3.12.3, `.venv` existente (`uv` ausente
+do PATH nesta sessão; nenhuma dependência adicionada; `uv.lock` inalterado).
+**Base:** `develop` = `df4e135` (contém F8 `8a80dd0`, F8.1 `23d5203`, F9 `fc85cec`;
+conteúdo idêntico à ponta da F9). **Branch:** `feat/advanced-musical-genres`, sem commit.
+
+### Verificações
+
+| Comando | Resultado |
+|---|---|
+| `pytest -q` (baseline antes da F10) | 487 passed, 0 skip (o teste de socket antes pulado passou) |
+| `pytest -q` (final) | 551 passed (64 novos em `tests/test_genres.py`) |
+| `ruff check .` | sem erros |
+| `ruff format --check` nos arquivos alterados | OK |
+| `compileall src tools` | OK |
+| `git diff --check` | OK |
+| `node --check web/script.js` (Node 24.22.1 do driver Playwright) | OK, somente sintaxe |
+
+### Comparação controlada (fixtures rotulados, não telemetria)
+
+`tools/phase10_benchmark.py compare --seeds 6 --phrases 4`: 8 gêneros × 3 níveis fixos
+× 6 seeds × 4 frases. Resultado (nível médio) mostrou diferenças além de BPM/timbre:
+vocabulário (Lo-Fi 6/9·m9·m11, ext. 76%; Jazz 7·m9·7b9, ext. 54%, dominantes
+secundárias/tonicização/trítono; Rock power/maj, ext. 9%; Metal power/min, ext. 2%;
+Classical tríades/7ª, ext. 0%), métricas (Metal 4/4, 7/8, 5/4, 12/8; Classical/Orchestral
+compostos), swing (Lo-Fi 3/5, Jazz 2/3), polirritmia (Ambient/Metal 3:2 e 4:3,
+Electronic 3:2), articulações (palm mute Metal, tremolo/glissando Orchestral,
+trinado/ornamento Classical, vibrato/portamento contados como indisponíveis),
+cruzamentos melodia/contramelodia 0. Planejamento p95 7–14 ms, máx. 23 ms.
+Diversidade estatística não é afirmação de qualidade auditiva.
+
+### Sessão headless de 30 min, telemetria real, modo automático
+
+Coletores reais, mapeador, `GenreComposerEngine`, sequenciador e scheduler; sink
+silencioso (sem FluidSynth/PortAudio). 1803 s, 180 checkpoints, alvo atingido;
+falhas 0, lacunas 0; note-ons/offs 1905/1905; tardios descartados 0; retriggers 0;
+IDs duplicados 0; ativas após stop 0; 4 note-offs forçados no shutdown.
+Scheduler p95 0,94 ms, máx. 20,9 ms. CPU (um núcleo) média 9,31%, p95 11,7%,
+máx. 22,0%; RSS máx. 49,7 MB, crescimento 16,8 MB; 16 threads; fila máx. 44
+eventos. Planejamento total p50/p95/p99/máx 4,89/8,14/11,45/12,90 ms (harmonia
+p95 6,65; melodia 0,88; reharmonização 0,14; orquestração 0,10; articulação 0,41).
+
+Host ocioso ⇒ seletor ficou em Ambient (110 de 113 frases), formação de 2 linhas em
+178/180 checkpoints, 0 solos; distribuição pad 67,9%, melodia 27,9%. Comparado à F9
+(Lead 97,34%, 177/180 Solo), há acompanhamento esparso em vez de solo; porém esta
+sessão **não valida os oito gêneros**.
+
+### Sessões curtas por gênero (120 s cada, manual, telemetria real)
+
+| Gênero | Compasso | ♩/min | Note-ons=offs | Tardios | Sched máx (ms) | CPU % | Plan p95 (ms) | Papéis com notas |
+|---|---|---|---|---|---|---|---|---|
+| Lo-Fi | 4/4 | 69 | 279 | 0 | 5,3 | 8,5 | 10,1 | harmony, melody, bass |
+| Jazz | 4/4 | 145 | 747 | 0 | 8,6 | 8,5 | 12,4 | melody, bass, harmony |
+| Ambient | 3/4 | 56 | 157 | 0 | 20,3 | 8,0 | 5,4 | pad, melody, bass |
+| Rock | 4/4 | 100 | 1371 | 0 | 10,3 | 8,8 | 18,7 | harmony, melody, drums |
+| Metal | 5/4 (3+2) | 121 | 1658 | 0 | 35,1 | 9,2 | 11,1 | drums, harmony, bass |
+| Electronic | 4/4 | 117 | 1199 | 0 | 35,0 | 8,4 | 6,7 | drums, bass, arpeggio, melody |
+| Classical | 6/8 | 108 | 437 | 0 | 12,4 | 8,6 | 10,1 | melody, bass, harmony |
+| Orchestral | 6/8 | 130 | 663 | 0 | 61,8 | 8,2 | 9,5 | harmony, melody, bass, counter |
+
+Todas sem falhas nem lacunas. Sessões curtas e de uma seed; não equivalem a 30 min
+por gênero. Áudio nativo, presets e escuta: não validados (F14).
+
+### Critérios de aceite F10
+
+| Critério | Estado |
+|---|---|
+| 8 gêneros distintos executados | atendido (headless/estrutural) |
+| Harmonia avançada e reharmonização por melodia | atendido |
+| 8 métricas, agrupamentos, BPM composto, sem drift | atendido |
+| Swing, tercinas, polirritmia 3:2/4:3 | atendido |
+| Linhas independentes, contraponto, formação contextual | atendido; validação auditiva pendente |
+| Articulações | parcial: vibrato/portamento/pitch bend/CC64 indisponíveis (fallback explícito) |
+| Humanização determinística limitada | atendido |
+| Telemetria real/fallback, compatibilidade, diagnósticos preservados | atendido |
+| Validação nativa/auditiva | não realizada (F14) |

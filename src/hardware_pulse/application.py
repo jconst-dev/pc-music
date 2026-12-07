@@ -432,7 +432,11 @@ def main(config: AppConfig | None = None) -> None:
     runtime: ApplicationRuntime | None = None
 
     try:
-        if settings.composition.mode == "autonomous":
+        if settings.composition.mode == "autonomous" and settings.genres.enabled:
+            from hardware_pulse.music.genres.engine import GenreComposerEngine
+
+            composer = GenreComposerEngine(settings.music, settings.composition, settings.genres)
+        elif settings.composition.mode == "autonomous":
             autonomous_composer = AutonomousComposerEngine(settings.music, settings.composition)
             if settings.orchestration.enabled:
                 orchestration = OrchestrationEngine(
