@@ -127,3 +127,61 @@ Pendências novas ou específicas da F11:
   `docs/validation.md`.
 - **Pausa entre composições:** é silêncio total. Não há transição musical
   sobreposta entre composições.
+
+## Fase 12 — pendências registradas
+
+Situação das pendências anteriores após a F12:
+
+- **Resolvido em parte — validação funcional do dashboard:** agora existe teste
+  em navegador real (Chromium headless via playwright-core, 20 verificações,
+  capturas de tela) e sessão de 30 min com o painel aberto. Falta validar em
+  Firefox/Safari, em leitor de tela e com áudio nativo ativo.
+- **Resolvido em parte — mute e solo das novas linhas** (contracanto, arpejo,
+  reforço, tímpano): o mixer da F12 controla as nove linhas da F10/F11 por canal
+  MIDI. O mute diagnóstico da F8.1 continua cobrindo só os cinco nomes legados.
+- **Continuam abertas, sem mudança:** estalos associados ao Lead; comparação A/B
+  dos presets; validação no Windows; underruns e underflows históricos;
+  latência (nenhuma medida acústica); qualidade auditiva e mixagem real;
+  presets do SoundFont (`program_verified: False` na F10/F11); vibrato e
+  portamento; pedal de sustentação, CC1, CC5, CC65, CC64 e pitch bend;
+  validação das dependências com `uv` (ausente do PATH também nesta fase);
+  testes nativos prolongados; procedência e licenças dos componentes nativos;
+  heurísticas não calibradas por escuta; temas de um compasso; modulação só
+  por pivô diatônico; contraponto limitado; rubato só por compasso; troca de
+  timbre só no início de seção; pausa silenciosa entre composições.
+- **Regressões da F11 ainda não isoladas:** atraso de despacho com p95 acima do
+  da F10 (≈2,7 ms contra 0,94 ms) e máximo de 160 ms com 3 note-ons
+  descartados na sessão de 60 min sob carga paralela; custo de planejamento por
+  frase maior que na F10 e checkpoint de 1–2 ms por frase. A F12 não alterou o
+  planejamento nem o scheduler; os números das sessões da F12 estão em
+  `docs/validation.md`, mas a causa continua sem investigação.
+
+Pendências novas da F12:
+
+- **Mixer é MIDI por canal**, não mixagem PCM: não há stems, medidores por
+  linha nem volume pós-síntese por linha. Volume/pan mudam CC7/CC10 dos
+  eventos despachados a partir do próximo passo, e uma nota já soando mantém o
+  valor anterior até o próximo evento do canal.
+- **Mixer com F9:** a orquestração aloca canais dinamicamente; o mixer delega
+  mute/solo à F9 e não oferece override de volume/pan nesse modo.
+- **Overrides não persistem** e não sobrevivem a reinício; o mesmo vale para
+  os ajustes de longo prazo, volume e DSP feitos pelo painel.
+- **Medidores e espectro** são de blocos pós-DSP antes do dispositivo, não do
+  sinal acústico nem do que o dispositivo realmente tocou; com áudio desativado
+  ficam indisponíveis. Não foram validados com áudio nativo nesta máquina
+  (WSL sem dispositivo).
+- **"Despachado" não é "renderizado":** a linha do tempo registra a entrega ao
+  scheduler; a confirmação de render continua só na captura F8.1.
+- **Polling, não push:** sem WebSocket/SSE. A latência de atualização é a do
+  intervalo do poller (250–5000 ms). `/api/stats` completo continua pesado
+  (~300 KB sem telemetria no modo não compacto); o painel usa `compact=true`.
+- **`/api/stats` e `/` não exigem cliente/Host local** (contrato anterior
+  preservado); só as rotas novas e as de controle exigem. Proteção contra DNS
+  rebinding por `Host` vale só para essas.
+- **Sem autenticação:** a proteção é só "acesso local". Qualquer processo local
+  do mesmo usuário pode controlar a reprodução.
+- **Altura do tema no piano roll** é ilustrativa (o tema guarda intervalos, não
+  alturas absolutas).
+- **Disponibilidade real de preset** no catálogo só existe para canais já
+  carregados no FluidSynth; o catálogo é o GM teórico.
+- **Navegadores:** testado só no Chromium headless 1248 (playwright-core 1.57).

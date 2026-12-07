@@ -278,6 +278,98 @@ class LongFormComposerEngine(GenreComposerEngine):
                 }
             raise ValueError("Modo deve ser manual ou auto.")
 
+    SETTING_SCOPES = {
+        "form": "próxima composição",
+        "target_minutes": "próxima composição",
+        "section_min_phrases": "próxima composição",
+        "section_max_phrases": "próxima composição",
+        "seed": "próxima composição",
+        "allow_modulation": "próxima composição (trajetória tonal) e próxima seção",
+        "allow_meter_change": "próxima seção",
+        "allow_genre_change": "próxima fronteira de seção",
+        "maximum_roles": "próxima frase ainda não planejada",
+        "continuous": "fim da composição atual",
+        "new_compositions": "fim da composição atual",
+        "rest_bars": "próxima conclusão",
+    }
+
+    def get_longform_settings(self) -> dict[str, Any]:
+        settings = self.director.settings
+        return {
+            "form": settings.form,
+            "target_minutes": settings.target_minutes,
+            "section_min_phrases": settings.section_phrase_bounds[0],
+            "section_max_phrases": settings.section_phrase_bounds[1],
+            "seed": self.director.base_seed,
+            "allow_modulation": settings.allow_modulation,
+            "allow_meter_change": settings.allow_meter_change,
+            "allow_genre_change": settings.allow_genre_change,
+            "maximum_roles": settings.maximum_roles,
+            "continuous": settings.continuous,
+            "new_compositions": settings.new_compositions,
+            "rest_bars": settings.rest_bars,
+            "scopes": dict(self.SETTING_SCOPES),
+            "persistent": False,
+        }
+
+    def update_longform_settings(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Validated runtime changes; never touches planned or dispatched material."""
+        unknown = set(changes) - set(self.SETTING_SCOPES)
+        if unknown:
+            raise ValueError("Campos desconhecidos: " + ", ".join(sorted(unknown)))
+        with self._condition:
+            current = self.get_longform_settings()
+            merged = {k: current[k] for k in self.SETTING_SCOPES} | dict(changes)
+            validated = LongFormConfig(
+                enabled=True,
+                form=merged["form"],
+                target_minutes=merged["target_minutes"],
+                section_min_phrases=merged["section_min_phrases"],
+                section_max_phrases=merged["section_max_phrases"],
+                allow_modulation=merged["allow_modulation"],
+                allow_meter_change=merged["allow_meter_change"],
+                allow_genre_change=merged["allow_genre_change"],
+                maximum_roles=merged["maximum_roles"],
+                seed=merged["seed"],
+                continuous=merged["continuous"],
+                new_compositions=merged["new_compositions"],
+                rest_bars=merged["rest_bars"],
+                theme_capacity=self.director.settings.theme_capacity,
+            )
+            self.director.settings = settings_from_config(validated)
+            if "seed" in changes and validated.seed is not None:
+                self.director.base_seed = validated.seed
+            self.director._decide(
+                "settings", "configuração alterada: " + ", ".join(sorted(changes))
+            )
+            return {
+                "applied": sorted(changes),
+                "applies_from": {name: self.SETTING_SCOPES[name] for name in changes},
+                "settings": self.get_longform_settings(),
+            }
+
+    def cancel_genre_transition(self) -> dict[str, Any]:
+        """Cancel a requested/planned transition that has not become effective yet."""
+        with self._condition:
+            transition = self.director.transition
+            if transition is None or transition.status not in {"planned", "preparing"}:
+                return {"cancelled": False, "reason": "nenhuma transição cancelável"}
+            retracted = self._retract_unstarted_locked()
+            transition = self.director.transition or transition
+            if transition.status not in {"planned", "preparing"}:
+                return {"cancelled": False, "reason": "a transição já foi efetivada"}
+            self.selector.set_manual(transition.source)
+            transition.status = "cancelled"
+            transition.history.append("cancelada pelo usuário antes de se tornar efetiva")
+            self.director.transitions.append(transition.summary())
+            self.director.transition = None
+            self._condition.notify_all()
+            return {
+                "cancelled": True,
+                "genre": transition.source,
+                "retracted_unstarted_phrase": retracted,
+            }
+
     def request_new_composition(self) -> dict[str, Any]:
         """Validation control: conclude at the next phrase boundary and start anew."""
         with self._condition:

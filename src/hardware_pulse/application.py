@@ -15,8 +15,11 @@ from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryC
 from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.music.composition import AutonomousComposerEngine
 from hardware_pulse.music.event_diagnostics import MusicalEventDiagnostics
+from hardware_pulse.music.event_timeline import EventTimeline
 from hardware_pulse.music.lead_event_capture import LeadEventCapture
+from hardware_pulse.music.mixer import LineMixer
 from hardware_pulse.music.orchestration import OrchestratedComposerEngine, OrchestrationEngine
+from hardware_pulse.music.playback import PlaybackController
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
 from hardware_pulse.telemetry.musical_mapping import DIMENSIONS, MusicalTelemetryMapper
@@ -147,6 +150,14 @@ class ApplicationRuntime:
             program_observer = getattr(audio, "set_orchestration_program_observer", None)
             if callable(program_observer):
                 program_observer(orchestration.set_actual_program)
+        # Dashboard (Phase 12): bounded dispatched-event record, line mixer and
+        # playback controller, reachable by the API through the composer.
+        self.event_timeline = EventTimeline()
+        self.line_mixer = LineMixer(composer, audio)
+        self.playback = PlaybackController(audio)
+        setattr(self.composer, "event_timeline", self.event_timeline)
+        setattr(self.composer, "line_mixer", self.line_mixer)
+        setattr(self.composer, "playback_controller", self.playback)
         self.event_diagnostics = (
             MusicalEventDiagnostics() if config.audio_diagnostics_enabled else None
         )
@@ -223,12 +234,12 @@ class ApplicationRuntime:
 
             sequencer_options: dict[str, Any] = {
                 "after_step": self._update_for_next_step,
+                "event_observer": self._observe_musical_events,
             }
-            if self.event_diagnostics is not None:
-                sequencer_options["event_observer"] = self._observe_musical_events
             self.sequencer = self.sequencer_factory(
                 self.composer, self.scheduler, **sequencer_options
             )
+            self.playback.attach(self.sequencer)
             if self.event_diagnostics is not None:
                 setattr(self.composer, "audio_sequencer", self.sequencer)
                 self.diagnostic_sessions = AudioDiagnosticSessionController(
@@ -335,6 +346,7 @@ class ApplicationRuntime:
         self.composer.apply_mapping_snapshot(mapping_snapshot)
 
     def _observe_musical_events(self, events, absolute_step: int, composition_snapshot) -> None:
+        self.event_timeline.observe(events, absolute_step)
         if self.event_diagnostics is None:
             return
         get_mapping_snapshot = getattr(self.composer, "get_mapping_snapshot", None)

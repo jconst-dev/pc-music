@@ -98,6 +98,11 @@ class AudioEngine:
         self._clipped_samples = 0
         self._last_peak = 0.0
         self._last_rms = 0.0
+        # Bounded PCM observation for the dashboard: copies of recent rendered
+        # blocks (bytes, producer thread only) and per-block peak/RMS history.
+        # No FFT or analysis runs on the producer or the device callback.
+        self._scope_blocks: deque[tuple[float, bytes, int]] = deque(maxlen=8)
+        self._level_history: deque[tuple[float, float, float]] = deque(maxlen=1200)
         self._synthesis_ms: deque[float] = deque(maxlen=4096)
         self._dsp_ms: deque[float] = deque(maxlen=4096)
         self._command_to_render_ms: deque[float] = deque(maxlen=4096)
@@ -725,6 +730,62 @@ class AudioEngine:
             failure=failure,
         )
 
+    def get_pcm_observation(self) -> dict[str, Any]:
+        """Recent real PCM (post-DSP, pre-device) for meters; empty when not rendering."""
+        blocks = tuple(self._scope_blocks)
+        levels = tuple(self._level_history)
+        return {
+            "sample_rate": self.config.sample_rate,
+            "blocks": blocks,
+            "levels": levels,
+            "clipped_samples": self._clipped_samples,
+        }
+
+    def active_notes_by_channel(self) -> dict[int, int]:
+        """Count sounding notes per channel (copy tolerant to producer mutation)."""
+        for _ in range(3):
+            try:
+                notes = tuple(self._active_notes)
+                break
+            except RuntimeError:  # set changed size during iteration
+                continue
+        else:
+            return {}
+        counts: dict[int, int] = {}
+        for channel, _pitch in notes:
+            counts[channel] = counts.get(channel, 0) + 1
+        return counts
+
+    def channel_program_details(self) -> dict[int, dict[str, Any]]:
+        """Requested/effective program per channel as reported by the synth owner."""
+        details: list[dict[str, Any]] = []
+        for _ in range(3):
+            try:
+                with self._state_lock:
+                    details = [dict(item) for item in tuple(self._program_info.values())]
+                break
+            except RuntimeError:  # written by the synth owner thread
+                continue
+        return {item["channel"]: item for item in details if isinstance(item.get("channel"), int)}
+
+    def muted_channels(self) -> tuple[int, ...]:
+        return tuple(sorted(self._channel_mutes))
+
+    def current_controls(self) -> dict[str, Any]:
+        controls = self._current_target_controls()
+        return {
+            "master_volume": controls.master_volume,
+            "master_volume_range": [0.0, 0.5],
+            "muted": controls.muted,
+            "effects_enabled": controls.effects_enabled,
+            "effects_selected": list(
+                EFFECT_NAMES if controls.enabled_effects is None else controls.enabled_effects
+            )
+            if controls.effects_enabled
+            else [],
+            "effects_available": list(EFFECT_NAMES),
+        }
+
     def get_pcm_anomaly_trace(self, *, include_events: bool = True) -> dict[str, Any]:
         """Return the bounded callback anomaly history for explicit diagnostic reports."""
         if self._callback is None:
@@ -1047,6 +1108,13 @@ class AudioEngine:
                     self._post_dsp_peak = max(self._post_dsp_peak, processed.post_dsp_peak)
                     self._last_peak = processed.peak
                     self._last_rms = processed.rms
+                block = processed.block
+                self._scope_blocks.append(
+                    (block.generated_at_monotonic, block.data, block.audio_format.channels)
+                )
+                self._level_history.append(
+                    (block.generated_at_monotonic, processed.peak, processed.rms)
+                )
                 if not self._stream_started_event.is_set():
                     while not self._stop_event.is_set() and not self._stream_started_event.wait(
                         timeout=0.1

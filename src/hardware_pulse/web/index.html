@@ -1,235 +1,57 @@
 <!DOCTYPE html>
-<html lang="pt-br">
+<html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Hardware Pulse | Telemetria local</title>
-    <link rel="stylesheet" href="/static/style.css">
+    <meta name="color-scheme" content="dark">
+    <title>Hardware Pulse</title>
+    <link rel="stylesheet" href="/static/css/dashboard.css">
+    <script type="module" src="/static/js/main.js"></script>
 </head>
 <body>
-    <div class="background-glow"></div>
-    <header>
-        <div class="logo">
-            <span class="pulse"></span>
-            <h1>HARDWARE<span>PULSE</span></h1>
+    <a class="skip-link" href="#views">Pular para o conteúdo</a>
+    <div class="app">
+        <nav class="sidebar" aria-label="Áreas do painel">
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <span>Hardware Pulse</span>
+            </div>
+            <ul>
+                <li><a href="#overview" data-view="overview">Visão geral</a></li>
+                <li><a href="#hardware" data-view="hardware">Monitor de hardware</a></li>
+                <li><a href="#studio" data-view="studio">Estúdio de composição</a></li>
+                <li><a href="#mapping" data-view="mapping">Mapeamento musical</a></li>
+                <li><a href="#mixer" data-view="mixer">Mixer de instrumentos</a></li>
+                <li><a href="#audio" data-view="audio">Motor de áudio</a></li>
+                <li><a href="#diagnostics" data-view="diagnostics">Diagnóstico</a></li>
+                <li><a href="#settings" data-view="settings">Configurações</a></li>
+            </ul>
+            <p class="sidebar-note">Painel local · dados reais do processo</p>
+        </nav>
+        <div class="workspace">
+            <header class="control-bar" aria-label="Controles de reprodução">
+                <div class="transport" role="group" aria-label="Transporte">
+                    <button type="button" id="btn-play" class="primary" title="Tocar / retomar (espaço)">▶ Tocar</button>
+                    <button type="button" id="btn-pause" title="Pausar (espaço)">❚❚ Pausar</button>
+                    <button type="button" id="btn-stop" title="Parar e soltar todas as notas">■ Parar</button>
+                    <button type="button" id="btn-new" title="Nova composição na próxima fronteira">✦ Nova composição</button>
+                </div>
+                <span id="engine-state" class="badge" role="status" aria-live="polite">—</span>
+                <span id="now-playing" class="now-playing"></span>
+                <div class="master" role="group" aria-label="Volume principal">
+                    <button type="button" id="btn-mute" class="toggle" aria-pressed="false">Som</button>
+                    <label for="master-volume" class="visually-hidden">Volume principal</label>
+                    <input type="range" id="master-volume" min="0" max="0.5" step="0.01" value="0">
+                    <output id="master-volume-value" for="master-volume">—</output>
+                </div>
+                <span id="audio-state" class="muted"></span>
+                <span id="connection" class="connection">conectando</span>
+                <p id="control-feedback" class="feedback" aria-live="polite"></p>
+            </header>
+            <main id="views" tabindex="-1">
+                <h1 id="view-title" class="view-title">Visão geral</h1>
+            </main>
         </div>
-        <div class="system-status">
-            <span id="uptime">Sampler aguardando início</span>
-            <span class="separator">|</span>
-            <span id="last-update">Aguardando snapshot</span>
-        </div>
-    </header>
-
-    <main class="dashboard-grid">
-        <section class="card cpu-card">
-            <div class="card-header">
-                <h2>PROCESSADOR (CPU)</h2>
-                <span class="badge" id="cpu-model">Núcleos: aguardando</span>
-            </div>
-            <div class="chart-container"><canvas id="cpuChart" aria-label="Histórico de uso da CPU"></canvas></div>
-            <div class="stats-row">
-                <div class="mini-stat"><span class="label">Utilização total</span><span class="value" id="cpu-total">aguardando</span></div>
-                <div class="mini-stat"><span class="label">Trocas de contexto</span><span class="value" id="cpu-context">aguardando</span></div>
-                <div class="mini-stat"><span class="label">Interrupções</span><span class="value" id="cpu-interrupts">aguardando</span></div>
-            </div>
-            <div class="stats-list" id="cpu-details"></div>
-            <div class="cores-grid" id="cpu-cores"></div>
-        </section>
-
-        <section class="card ram-card">
-            <div class="card-header"><h2>MEMÓRIA</h2><span class="badge" id="memory-delta">Variação: aguardando</span></div>
-            <div class="circle-chart-container">
-                <svg viewBox="0 0 36 36" class="circular-chart" aria-label="Uso de memória">
-                    <path class="circle-bg" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                    <path class="circle" id="ram-progress" stroke-dasharray="0, 100" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                    <text x="18" y="20.35" class="percentage" id="ram-percent" style="font-size: 8px;">aguardando</text>
-                </svg>
-            </div>
-            <div class="stats-list">
-                <div class="stat-item"><span>Usada</span><span id="ram-used">aguardando</span></div>
-                <div class="stat-item"><span>Disponível</span><span id="ram-available">aguardando</span></div>
-                <div class="stat-item"><span>Total</span><span id="ram-total">aguardando</span></div>
-                <div class="stat-item"><span>Swap usada / total</span><span id="swap-used">aguardando</span></div>
-                <div class="stat-item"><span>Largura de banda física</span><span>indisponível (sem coletor)</span></div>
-            </div>
-        </section>
-
-        <section class="card gpu-card" id="gpu-section">
-            <div class="card-header"><h2>GPU</h2><span class="badge" id="gpu-capability">aguardando</span></div>
-            <div class="stats-list" id="gpu-list"></div>
-        </section>
-
-        <section class="card disk-card">
-            <div class="card-header">
-                <h2>ARMAZENAMENTO</h2>
-                <div><span class="badge" id="storage-capacity-capability">aguardando</span> <span class="badge" id="storage-io-capability">aguardando</span></div>
-            </div>
-            <div class="disk-list" id="disk-list"></div>
-            <h3>I/O por dispositivo</h3>
-            <div class="stats-list" id="disk-io-list"></div>
-        </section>
-
-        <section class="card net-card">
-            <div class="card-header"><h2>REDE</h2><span class="badge" id="network-capability">aguardando</span></div>
-            <div class="net-stats">
-                <div class="net-direction"><div class="icon down">↓</div><div class="info"><span class="label">DOWNLOAD</span><span class="value" id="net-down">aguardando</span></div></div>
-                <div class="net-direction"><div class="icon up">↑</div><div class="info"><span class="label">UPLOAD</span><span class="value" id="net-up">aguardando</span></div></div>
-            </div>
-            <div class="stats-list" id="network-interfaces"></div>
-        </section>
-
-        <section class="card">
-            <div class="card-header"><h2>SENSORES E BATERIA</h2></div>
-            <div class="stats-list" id="sensor-list"></div>
-            <div class="stats-list" id="battery-list"></div>
-        </section>
-
-        <section class="card">
-            <div class="card-header"><h2>AMBIENTE E COMPOSIÇÃO</h2></div>
-            <div class="stats-list" id="environment-list"></div>
-            <h3>Processo Hardware Pulse</h3>
-            <div class="stats-list" id="process-list"></div>
-            <div class="stats-list" id="music-list"></div>
-        </section>
-
-        <section class="card advanced-card">
-            <div class="card-header">
-                <h2>TELEMETRIA AVANÇADA</h2>
-                <span class="badge">origem · escopo · unidade</span>
-            </div>
-            <p class="advanced-note">Pressão PSI, memória comprometida, filas de armazenamento e eventos perf disponíveis neste sistema.</p>
-            <div class="stats-list" id="advanced-telemetry"></div>
-        </section>
-
-        <section class="card advanced-card mapping-card">
-            <div class="card-header">
-                <h2>MAPEAMENTO MUSICAL</h2>
-                <span class="badge">telemetria medida → sinais derivados → dimensões musicais</span>
-            </div>
-            <p class="advanced-note">Energia e tensão são aplicadas ao compositor quando AVAILABLE. As outras dimensões são diagnóstico da Fase 5.</p>
-            <div class="stats-list" id="mapping-summary"></div>
-            <div class="stats-list" id="mapping-derived"></div>
-            <div class="stats-list" id="mapping-dimensions"></div>
-            <div class="stats-list" id="mapping-rejections"></div>
-        </section>
-
-        <section class="card advanced-card" id="genre-panel" hidden>
-            <div class="card-header">
-                <h2>GÊNERO E ESTRUTURA</h2>
-                <span class="badge" id="genre-mode">desativado</span>
-            </div>
-            <p class="advanced-note">Compositor de gêneros (Fase 10). Mudanças valem a partir da próxima frase ainda não planejada; programas GM não são verificados contra o SoundFont.</p>
-            <div class="diagnostic-actions">
-                <label class="diagnostic-field">Gênero manual
-                    <select id="genre-select">
-                        <option value="lofi">Lo-Fi</option><option value="jazz">Jazz</option>
-                        <option value="ambient">Ambient</option><option value="rock">Rock</option>
-                        <option value="metal">Metal</option><option value="electronic">Electronic</option>
-                        <option value="classical">Classical</option><option value="orchestral">Orchestral</option>
-                    </select>
-                </label>
-                <button type="button" id="genre-apply-manual">Fixar gênero</button>
-                <button type="button" id="genre-apply-auto">Automático</button>
-            </div>
-            <div class="stats-list" id="genre-summary"></div>
-            <div class="stats-list" id="genre-roles"></div>
-            <p class="advanced-note" id="genre-feedback" aria-live="polite"></p>
-        </section>
-
-        <section class="card advanced-card" id="longform-panel" hidden>
-            <div class="card-header">
-                <h2>COMPOSIÇÃO DE LONGO PRAZO</h2>
-                <span class="badge" id="longform-state">desativada</span>
-            </div>
-            <p class="advanced-note">Estrutura procedural (Fase 11): forma, seções, temas, modulações e tensão. Painel mínimo de validação; a interface definitiva é da Fase 12.</p>
-            <div class="diagnostic-actions">
-                <button type="button" id="longform-new-composition">Nova composição</button>
-            </div>
-            <div class="stats-list" id="longform-summary"></div>
-            <p class="advanced-note" id="longform-feedback" aria-live="polite"></p>
-        </section>
-
-        <section class="card advanced-card" id="orchestration-panel" hidden>
-            <div class="card-header">
-                <h2>ORQUESTRAÇÃO INSTRUMENTAL</h2>
-                <span class="badge" id="orchestration-mode">desativada</span>
-            </div>
-            <p class="advanced-note">Formação procedural por frase. Programas catalogados não garantem presets no SoundFont; o estado efetivo só aparece após consulta do FluidSynth.</p>
-            <div class="diagnostic-roles" id="orchestration-role-controls"></div>
-            <div class="diagnostic-actions">
-                <button type="button" id="orchestration-solo-clear">Remover solo</button>
-                <label class="diagnostic-field">Papel para mixagem
-                    <select id="orchestration-mix-role">
-                        <option value="lead">Lead</option><option value="keys">Keys</option>
-                        <option value="bass">Bass</option><option value="pad">Pad</option>
-                        <option value="drums">Drums</option>
-                    </select>
-                </label>
-                <label class="diagnostic-field">Volume MIDI
-                    <input type="range" id="orchestration-volume" min="0" max="127" value="100">
-                </label>
-                <label class="diagnostic-field">Pan MIDI
-                    <input type="range" id="orchestration-pan" min="0" max="127" value="64">
-                </label>
-                <button type="button" id="orchestration-mix-apply">Aplicar mixagem</button>
-            </div>
-            <div class="stats-list" id="orchestration-summary"></div>
-            <div class="stats-list" id="orchestration-instruments"></div>
-            <p class="advanced-note" id="orchestration-feedback" aria-live="polite"></p>
-        </section>
-
-        <section class="card advanced-card" id="audio-diagnostics" hidden>
-            <div class="card-header">
-                <h2>DIAGNÓSTICO DE ÁUDIO</h2>
-                <span class="badge" id="audio-diagnostic-status">modo desligado</span>
-            </div>
-            <p class="advanced-note">Controles locais para isolar os cinco papéis MIDI e comparar bypass, efeitos individuais e cadeia completa. Alterações são aplicadas durante a reprodução.</p>
-            <div class="diagnostic-roles" id="audio-role-controls"></div>
-            <h3>Seleção de efeitos DSP</h3>
-            <div class="diagnostic-effects" id="audio-effect-controls"></div>
-            <div class="diagnostic-actions">
-                <button type="button" id="audio-effects-apply">Aplicar seleção</button>
-                <button type="button" id="audio-effects-bypass">Todos desabilitados</button>
-                <button type="button" id="audio-effects-full">Cadeia completa</button>
-            </div>
-            <h3>Captura real do Lead e comparação determinística</h3>
-            <p class="advanced-note">A captura usa os eventos emitidos pelo compositor e a telemetria atual. O replay pausa novas decisões musicais e mantém a sequência capturada; todos os testes desta seção usam DSP em bypass.</p>
-            <div class="diagnostic-actions">
-                <label class="diagnostic-field">Captura
-                    <select id="audio-capture-duration">
-                        <option value="60">60 segundos</option>
-                        <option value="90">90 segundos</option>
-                        <option value="120">120 segundos</option>
-                    </select>
-                </label>
-                <button type="button" id="audio-capture-start">Capturar Lead</button>
-                <button type="button" id="audio-capture-stop">Encerrar captura</button>
-            </div>
-            <div class="diagnostic-actions">
-                <label class="diagnostic-field">Preset de comparação
-                    <select id="audio-diagnostic-program">
-                        <option value="28">28 · GM 29 · Muted Guitar</option>
-                        <option value="0">0 · GM 1 · Acoustic Grand Piano</option>
-                        <option value="24">24 · GM 25 · Nylon Guitar</option>
-                        <option value="73">73 · GM 74 · Flute</option>
-                        <option value="40">40 · GM 41 · Violin</option>
-                    </select>
-                </label>
-                <button type="button" id="audio-capture-replay">Reproduzir captura</button>
-                <button type="button" id="audio-synth-tests">Testes A–J</button>
-                <button type="button" id="audio-offline-render">Renderizar WAV offline</button>
-                <button type="button" id="audio-diagnostic-stop">Encerrar diagnóstico</button>
-                <button type="button" id="audio-diagnostic-restore">Restaurar configuração original</button>
-                <a class="diagnostic-download" id="audio-capture-report-download" href="/api/audio/diagnostics/capture/report" download="pc-music-lead-capture.json" hidden>Baixar eventos capturados (JSON)</a>
-                <a class="diagnostic-download" id="audio-offline-download" href="/api/audio/diagnostics/offline-render.wav" hidden>Ouvir/baixar último WAV</a>
-            </div>
-            <div class="stats-list" id="audio-capture-summary"></div>
-            <div class="stats-list" id="audio-session-summary"></div>
-            <div class="stats-list" id="audio-diagnostic-summary"></div>
-            <p class="advanced-note" id="audio-diagnostic-feedback" aria-live="polite"></p>
-        </section>
-    </main>
-
-    <script src="/static/script.js"></script>
+    </div>
 </body>
 </html>

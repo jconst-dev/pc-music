@@ -14,6 +14,7 @@ import random
 import statistics
 import threading
 from collections import Counter, deque
+from dataclasses import replace
 from typing import Any
 
 from hardware_pulse.config import CompositionConfig, GenreConfig, MusicConfig
@@ -149,6 +150,7 @@ class GenreComposerEngine:
         self._thread: threading.Thread | None = None
         self._pending_manual: str | None = None
         self._last_error: str | None = None
+        self._mix_overrides: dict[int, tuple[int | None, int | None]] = {}
 
     # ------------------------------------------------------------------ contract
 
@@ -255,6 +257,8 @@ class GenreComposerEngine:
                     f"Passo fora de sequência: esperado {expected}, recebido {step_index}."
                 )
             events = self._events_by_step.pop(self._cursor_step, [])
+            if self._mix_overrides and events:
+                events = [self._with_mix_locked(event) for event in events]
             if self._cursor_step >= self._planned_until_step and self._started:
                 self._planning_gaps += 1
             self._cursor_step += 1
@@ -275,6 +279,57 @@ class GenreComposerEngine:
             self._condition.notify_all()
 
     # ------------------------------------------------------------------ controls
+
+    def set_channel_mix_override(self, channel: int, volume: int | None, pan: int | None) -> None:
+        """Override CC7/CC10 of events dispatched from the next step (dashboard mixer)."""
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError("channel deve estar entre 0 e 15.")
+        for name, value in (("volume", volume), ("pan", pan)):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 127
+            ):
+                raise ValueError(f"{name} deve estar entre 0 e 127.")
+        with self._condition:
+            if volume is None and pan is None:
+                self._mix_overrides.pop(channel, None)
+            else:
+                self._mix_overrides[channel] = (volume, pan)
+
+    def _with_mix_locked(self, event: MusicalEvent) -> MusicalEvent:
+        override = self._mix_overrides.get(event.channel)
+        if override is None:
+            return event
+        volume, pan = override
+        return replace(
+            event,
+            channel_volume=event.channel_volume if volume is None else volume,
+            channel_pan=event.channel_pan if pan is None else pan,
+        )
+
+    def peek_planned(self, steps: int = 64, limit: int = 256) -> list[dict[str, Any]]:
+        """Planned (not yet dispatched) events; may still be retracted or replanned."""
+        steps = max(1, min(256, steps))
+        with self._condition:
+            result = []
+            for step in range(self._cursor_step, self._cursor_step + steps):
+                for event in self._events_by_step.get(step, ()):
+                    result.append(
+                        {
+                            "event_id": event.event_id,
+                            "role": event.role,
+                            "channel": event.channel,
+                            "pitch": event.pitch,
+                            "velocity": event.velocity,
+                            "start_beat": event.start_beat,
+                            "duration_beats": event.duration_beats,
+                            "articulation": event.articulation,
+                            "step": step,
+                            "status": "planned",
+                        }
+                    )
+                    if len(result) >= limit:
+                        return result
+            return result
 
     def set_genre_mode(
         self, mode: str, *, genre: str | None = None, allowed: tuple[str, ...] = ()
