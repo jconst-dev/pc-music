@@ -10,6 +10,20 @@ class SynthWithoutChannelInfo:
     pass
 
 
+class MutableChannelInfoSynth:
+    def __init__(self):
+        self.selected = {0: 4, 1: 89, 2: 35, 3: 28, 9: 10}
+        self.selections = []
+
+    def channel_info(self, channel):
+        return (7, 0, self.selected[channel], f"Preset {self.selected[channel]}")
+
+    def program_select(self, channel, soundfont_id, bank, program):
+        self.selections.append((channel, soundfont_id, bank, program))
+        self.selected[channel] = program
+        return 0
+
+
 def test_program_diagnostics_report_selected_and_soundfont_default_channel_programs() -> None:
     adapter = object.__new__(FluidSynthPCM)
     adapter.synth = ChannelInfoSynth()
@@ -31,3 +45,18 @@ def test_program_diagnostics_do_not_guess_default_drum_program_when_unqueryable(
     assert programs["lead"]["program"] == 28
     assert programs["drums"]["available"] is False
     assert programs["drums"]["program"] is None
+
+
+def test_program_select_uses_zero_based_index_and_reports_effective_preset() -> None:
+    adapter = object.__new__(FluidSynthPCM)
+    adapter.synth = MutableChannelInfoSynth()
+    adapter._soundfont_id = 7
+
+    details = adapter.select_program("lead", 28, 0)
+
+    assert adapter.synth.selections == [(3, 7, 0, 28)]
+    assert details["requested_program_index_0_based"] == 28
+    assert details["requested_gm_program_1_based"] == 29
+    assert details["program_index_0_based"] == 28
+    assert details["soundfont_preset"] == "Preset 28"
+    assert details["verified"] is True

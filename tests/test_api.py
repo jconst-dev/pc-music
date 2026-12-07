@@ -342,6 +342,66 @@ def test_local_audio_diagnostic_api_exposes_role_and_effect_controls() -> None:
     assert audio.effects == []
 
 
+def test_audio_session_routes_keep_request_objects_out_of_openapi_parameters() -> None:
+    class DiagnosticSessions:
+        def snapshot(self):
+            return {"capture": {"state": "idle"}, "job": {"state": "idle"}}
+
+        def start_capture(self, duration):
+            return {"duration_seconds": duration}
+
+        def stop_capture(self):
+            return {"state": "closing"}
+
+        def capture_report(self):
+            return {"events": []}
+
+        def start_replay(self, program):
+            return {"program": program}
+
+        def start_synth_tests(self, program):
+            return {"program": program}
+
+        def start_offline_render(self, program):
+            return {"program": program}
+
+        def stop_job(self):
+            return {"state": "cancelled"}
+
+        def restore_configuration(self):
+            return {"restored": True}
+
+        def offline_render_path(self):
+            return None
+
+    class DiagnosticAudio:
+        diagnostic_sessions = DiagnosticSessions()
+
+    app = create_app(
+        engine=DiagnosticAudio(),
+        monitor=StubMonitor(),
+        config=AppConfig(audio_diagnostics_enabled=True),
+    )
+    openapi = app.openapi()
+    session_paths = (
+        ("/api/audio/diagnostics/session", "get"),
+        ("/api/audio/diagnostics/capture", "post"),
+        ("/api/audio/diagnostics/capture/stop", "put"),
+        ("/api/audio/diagnostics/capture/report", "get"),
+        ("/api/audio/diagnostics/replay", "post"),
+        ("/api/audio/diagnostics/synth-tests", "post"),
+        ("/api/audio/diagnostics/offline-render", "post"),
+        ("/api/audio/diagnostics/job/stop", "put"),
+        ("/api/audio/diagnostics/restore", "post"),
+        ("/api/audio/diagnostics/offline-render.wav", "get"),
+    )
+    for path, method in session_paths:
+        operation = openapi["paths"][path][method]
+        assert all(
+            parameter.get("name") != "request" for parameter in operation.get("parameters", [])
+        )
+
+
 def test_audio_diagnostic_api_rejects_non_loopback_clients_and_foreign_origins() -> None:
     class DiagnosticAudio:
         def get_diagnostic_state(self):

@@ -9,11 +9,13 @@ from collections.abc import Callable
 from typing import Any
 
 from hardware_pulse.audio.audio_engine import AudioEngine
+from hardware_pulse.audio.diagnostic_sessions import AudioDiagnosticSessionController
 from hardware_pulse.config import AppConfig, ConfigurationError, MusicalMappingConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
 from hardware_pulse.music.composer_engine import ComposerEngine
 from hardware_pulse.music.composition import AutonomousComposerEngine
 from hardware_pulse.music.event_diagnostics import MusicalEventDiagnostics
+from hardware_pulse.music.lead_event_capture import LeadEventCapture
 from hardware_pulse.music.scheduler import MusicalScheduler
 from hardware_pulse.music.sequencer import CompositionSequencer
 from hardware_pulse.telemetry.musical_mapping import DIMENSIONS, MusicalTelemetryMapper
@@ -138,8 +140,17 @@ class ApplicationRuntime:
         self.event_diagnostics = (
             MusicalEventDiagnostics() if config.audio_diagnostics_enabled else None
         )
+        self.lead_capture = (
+            LeadEventCapture(sample_rate=config.sample_rate)
+            if config.audio_diagnostics_enabled
+            else None
+        )
         if self.event_diagnostics is not None:
             setattr(self.composer, "audio_event_diagnostics", self.event_diagnostics)
+            setattr(self.audio, "lead_event_capture", self.lead_capture)
+            observer_setter = getattr(self.audio, "set_midi_event_observer", None)
+            if callable(observer_setter):
+                observer_setter(self.lead_capture.observe_render_event)
         self.server_factory = server_factory
         self.scheduler_factory = scheduler_factory
         self.sequencer_factory = sequencer_factory
@@ -168,6 +179,7 @@ class ApplicationRuntime:
         self.stop_event = threading.Event()
         self.scheduler: MusicalScheduler | None = None
         self.sequencer: CompositionSequencer | None = None
+        self.diagnostic_sessions: AudioDiagnosticSessionController | None = None
         self.server: Any | None = None
         self.server_thread: threading.Thread | None = None
         self.mapping_thread: threading.Thread | None = None
@@ -197,6 +209,7 @@ class ApplicationRuntime:
             self.scheduler.start(threaded=True)
             if self.event_diagnostics is not None:
                 setattr(self.composer, "audio_scheduler", self.scheduler)
+                self.scheduler.event_observer = self.lead_capture.observe_scheduler_event
 
             sequencer_options: dict[str, Any] = {
                 "after_step": self._update_for_next_step,
@@ -208,6 +221,14 @@ class ApplicationRuntime:
             )
             if self.event_diagnostics is not None:
                 setattr(self.composer, "audio_sequencer", self.sequencer)
+                self.diagnostic_sessions = AudioDiagnosticSessionController(
+                    self.lead_capture,
+                    self.audio,
+                    self.scheduler,
+                    self.sequencer,
+                    self.config,
+                )
+                setattr(self.audio, "diagnostic_sessions", self.diagnostic_sessions)
             self.sequencer.run(self.stop_event)
             if self.server_error is not None:
                 raise RuntimeError("O servidor da API encerrou com erro.") from self.server_error
@@ -222,10 +243,12 @@ class ApplicationRuntime:
             if self._closed:
                 return
             self._closed = True
-            self.stop_event.set()
-            server = self.server
-            server_thread = self.server_thread
-            scheduler = self.scheduler
+        if self.diagnostic_sessions is not None:
+            self.diagnostic_sessions.shutdown()
+        self.stop_event.set()
+        server = self.server
+        server_thread = self.server_thread
+        scheduler = self.scheduler
 
         if server is not None:
             server.should_exit = True
@@ -309,6 +332,10 @@ class ApplicationRuntime:
         self.event_diagnostics.observe(
             events, absolute_step, composition_snapshot, mapping_snapshot
         )
+        if self.lead_capture is not None:
+            self.lead_capture.observe_step(
+                events, absolute_step, composition_snapshot, mapping_snapshot
+            )
 
     def _start_mapping_worker(self) -> None:
         if self.mapping_engine is None:

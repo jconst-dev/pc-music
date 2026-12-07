@@ -16,10 +16,22 @@ class SynthesizerError(RuntimeError):
 PROGRAMS = {"keys": 4, "pad": 89, "bass": 35, "lead": 28}
 
 GM_PROGRAM_NAMES = {
+    0: "Acoustic Grand Piano",
+    24: "Nylon Guitar",
     4: "Electric Piano 1",
     28: "Muted Guitar",
     35: "Slap Bass 1",
+    40: "Violin",
+    73: "Flute",
     89: "Pad 2 (warm)",
+}
+
+DIAGNOSTIC_PROGRAMS = {
+    28: "Muted Guitar",
+    0: "Acoustic Grand Piano",
+    24: "Nylon Guitar",
+    73: "Flute",
+    40: "Violin",
 }
 
 
@@ -92,29 +104,67 @@ class FluidSynthPCM:
         """Return cached FluidSynth preset selections without crossing thread ownership."""
         return {name: details.copy() for name, details in self._channel_programs.items()}
 
-    def _read_channel_programs(self) -> dict[str, dict[str, Any]]:
+    def select_program(self, instrument: str, program: int, bank: int = 0) -> dict[str, Any]:
+        """Select a zero-based General MIDI program on the synth-owner thread."""
+        if instrument not in CHANNEL_FOR_INSTRUMENT:
+            raise ValueError(f"Instrumento MIDI desconhecido: {instrument}")
+        if isinstance(program, bool) or not isinstance(program, int) or not 0 <= program <= 127:
+            raise ValueError("program deve ser um índice MIDI entre 0 e 127.")
+        if isinstance(bank, bool) or not isinstance(bank, int) or not 0 <= bank <= 16_383:
+            raise ValueError("bank deve estar entre 0 e 16383.")
+        if self._soundfont_id is None:
+            raise SynthesizerError("Nenhum SoundFont está carregado.")
+        channel = CHANNEL_FOR_INSTRUMENT[instrument]
+        result = self._require_synth().program_select(
+            channel, self._soundfont_id, bank, program
+        )
+        if isinstance(result, int) and result < 0:
+            raise SynthesizerError("FluidSynth rejeitou a seleção de programa.")
+        self._channel_programs = self._read_channel_programs(
+            requested_overrides={instrument: (program, bank)}
+        )
+        return self._channel_programs[instrument].copy()
+
+    def _read_channel_programs(
+        self,
+        *,
+        requested_overrides: dict[str, tuple[int, int]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
         synth = self._require_synth()
         channel_info = getattr(synth, "channel_info", None)
+        requested_overrides = requested_overrides or {}
         result: dict[str, dict[str, Any]] = {}
         for instrument, channel in CHANNEL_FOR_INSTRUMENT.items():
             details: dict[str, Any] = {
                 "channel": channel,
                 "available": False,
                 "program": None,
+                "program_index_0_based": None,
                 "gm_program": None,
                 "gm_name": None,
                 "bank": None,
+                "soundfont_id": None,
                 "soundfont_preset": None,
+                "verified": False,
                 "selection_source": "soundfont_default",
             }
-            selected = PROGRAMS.get(instrument)
+            selected, requested_bank = requested_overrides.get(
+                instrument, (PROGRAMS.get(instrument), 0)
+            )
+            details.update(
+                requested_program_index_0_based=selected,
+                requested_gm_program_1_based=None if selected is None else selected + 1,
+                requested_bank=requested_bank if selected is not None else None,
+                requested_soundfont_id=getattr(self, "_soundfont_id", None),
+            )
             if selected is not None:
                 details.update(
                     available=True,
                     program=selected,
+                    program_index_0_based=selected,
                     gm_program=selected + 1,
                     gm_name=GM_PROGRAM_NAMES.get(selected),
-                    bank=0,
+                    bank=requested_bank,
                     selection_source="program_select",
                 )
             if callable(channel_info):
@@ -135,10 +185,12 @@ class FluidSynthPCM:
                         details.update(
                             available=True,
                             program=program,
+                            program_index_0_based=program,
                             gm_program=program + 1,
                             gm_name=GM_PROGRAM_NAMES.get(program),
                             bank=bank,
                             soundfont_id=soundfont_id,
+                            verified=True,
                             soundfont_preset=(
                                 str(preset_name) if preset_name is not None else None
                             ),

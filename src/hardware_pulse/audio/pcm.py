@@ -132,6 +132,7 @@ class AudioSynthCommand:
         "note_off",
         "control_change",
         "channel_mute",
+        "program_select",
         "all_notes_off",
         "shutdown",
     ]
@@ -142,6 +143,9 @@ class AudioSynthCommand:
     velocity: int | None = None
     controller: int | None = None
     value: int | None = None
+    program: int | None = None
+    bank: int | None = None
+    event_id: str | None = None
 
     def __post_init__(self) -> None:
         allowed = {
@@ -149,6 +153,7 @@ class AudioSynthCommand:
             "note_off",
             "control_change",
             "channel_mute",
+            "program_select",
             "all_notes_off",
             "shutdown",
         }
@@ -163,7 +168,9 @@ class AudioSynthCommand:
                 or value < 0
             ):
                 raise ValueError(f"{name} precisa ser finito e não negativo.")
-        if self.kind in {"note_on", "note_off", "control_change", "channel_mute"}:
+        if self.kind in {
+            "note_on", "note_off", "control_change", "channel_mute", "program_select"
+        }:
             self._validate_range("channel", self.channel, 0, 15)
         if self.kind in {"note_on", "note_off"}:
             self._validate_range("pitch", self.pitch, 0, 127)
@@ -174,6 +181,13 @@ class AudioSynthCommand:
             self._validate_range("value", self.value, 0, 127)
         if self.kind == "channel_mute":
             self._validate_range("value", self.value, 0, 1)
+        if self.kind == "program_select":
+            self._validate_range("program", self.program, 0, 127)
+            self._validate_range("bank", self.bank, 0, 16_383)
+        if self.event_id is not None and (
+            not isinstance(self.event_id, str) or not self.event_id.strip()
+        ):
+            raise ValueError("event_id precisa ser uma string não vazia quando fornecido.")
 
     @staticmethod
     def _validate_range(name: str, value: int | None, minimum: int, maximum: int) -> None:

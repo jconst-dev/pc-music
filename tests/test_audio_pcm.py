@@ -86,6 +86,12 @@ def test_output_callback_copies_pcm_and_counts_safe_silence_on_underrun() -> Non
     assert callback.underruns == 1
     assert callback.silence_frames == 2
     assert callback.callback_errors == 0
+    total, truncated, anomalies = callback.anomaly_snapshot()
+    assert total == 1
+    assert truncated is False
+    assert anomalies[0]["kind"] == "pcm_underrun"
+    assert anomalies[0]["output_frames_consumed"] == 2
+    assert isinstance(anomalies[0]["monotonic_seconds"], float)
 
 
 def test_output_callback_measures_large_sample_jump_between_adjacent_pcm_blocks() -> None:
@@ -100,6 +106,21 @@ def test_output_callback_measures_large_sample_jump_between_adjacent_pcm_blocks(
     assert callback.block_boundary_large_delta_count == 1
     assert callback.maximum_block_boundary_delta == pytest.approx(0.7)
     assert callback.block_sequence_gaps == 0
+    total, _, anomalies = callback.anomaly_snapshot()
+    assert total == 1
+    assert anomalies[0]["kind"] == "large_block_boundary_delta"
+    assert anomalies[0]["delta"] == pytest.approx(0.7)
+
+
+def test_output_callback_records_device_underflow_on_monotonic_timeline() -> None:
+    callback = PCMOutputCallback(AudioFormat(), BoundedPCMBuffer(capacity_blocks=1))
+    callback(OutputBytes(2 * 4), 1, None, SimpleNamespace(output_underflow=True))
+
+    total, _, anomalies = callback.anomaly_snapshot()
+    assert callback.device_underflows == 1
+    assert total == 2  # device status plus the missing PCM frame
+    assert [event["kind"] for event in anomalies] == ["device_underflow", "pcm_underrun"]
+    assert anomalies[0]["monotonic_seconds"] <= anomalies[1]["monotonic_seconds"]
 
 
 def test_headless_backend_is_explicit_and_does_not_initialize_native_audio() -> None:

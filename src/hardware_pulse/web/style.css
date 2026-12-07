@@ -266,6 +266,16 @@ header {
     cursor: pointer;
 }
 .diagnostic-actions button:hover, .diagnostic-role:hover { background: rgba(0, 242, 255, 0.16); }
+.diagnostic-actions button:disabled { cursor: not-allowed; opacity: 0.45; }
+.diagnostic-field { display: flex; flex-direction: column; gap: 0.35rem; color: var(--text-secondary); font-size: 0.8rem; }
+.diagnostic-field select {
+    border: 1px solid var(--border-color);
+    border-radius: 0.55rem;
+    padding: 0.6rem 0.75rem;
+    background: #101824;
+    color: var(--text-primary);
+}
+.diagnostic-download { color: var(--accent-blue); align-self: center; }
 
 /* Network */
 .net-stats {

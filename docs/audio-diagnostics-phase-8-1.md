@@ -220,3 +220,92 @@ Na cópia WSL2, a branch permanece `feat/audio-diagnostics-8-1`, originada do co
 | Resposta à telemetria | Pendente. |
 | Sessão de referência de 30 minutos, zero underruns/underflows e encerramento limpo | Pendente. |
 | Aprovação e merge da Fase 8.1 | Pendente de aprovação explícita; nenhum merge realizado. |
+
+## 10. Continuação A/B determinística — implementação local
+
+Este complemento acrescenta ferramentas para a próxima validação prática. O código foi alterado localmente na branch `feat/audio-diagnostics-8-1`, partindo de `1931ade`. Esta seção não substitui os dados históricos acima. Os resultados Windows continuam pendentes; não foram gerados áudio, dados de telemetria ou medições Windows neste WSL2.
+
+### Numeração e seleção de preset
+
+A inspeção estática confirma `PROGRAMS["lead"] == 28`, no canal MIDI 3, banco 0. O worker seleciona o programa por `program_select(channel, soundfont_id, bank, program)`, usando o índice de 0 a 127 do FluidSynth. Portanto, índice 28 equivale ao programa GM 29 em numeração humana de 1 a 128. Não há índice 29 no código para o Lead. A lista diagnóstica usa estes valores:
+
+| Índice FluidSynth | Número GM humano | Programa solicitado |
+|---:|---:|---|
+| 28 | 29 | Muted Guitar |
+| 0 | 1 | Acoustic Grand Piano |
+| 24 | 25 | Nylon Guitar |
+| 73 | 74 | Flute |
+| 40 | 41 | Violin |
+
+A captura e cada job registram canal, banco, SoundFont ID, índice solicitado, número GM e, se `channel_info` estiver disponível, índice e nome do preset retornados pelo FluidSynth. O campo `verified` separa uma consulta real do preset de uma seleção apenas solicitada. Nenhum preset efetivo destes cinco instrumentos foi consultado neste host; isso exige a execução nativa.
+
+### Captura, análise e replay
+
+O dashboard permite capturar 60, 90 ou 120 segundos somente quando `AudioDiagnosticsSnapshot` indica o backend real `fluidsynth-pcm`, estado `running` e worker ativo. A captura também recusa Lead silenciado. Ela guarda no máximo 8.192 eventos do papel Lead, sem guardar valores brutos de telemetria. Para cada evento associa o identificador, canal, programa, pitch, velocity, início/fim planejados, deadlines, dispatch do scheduler, aplicação no worker FluidSynth, frames produzidos, motivo de note-off, dimensões musicais consumidas e IDs de frase/motivo disponíveis.
+
+O endpoint de polling `/api/audio/diagnostics/session` entrega contagem e estatísticas resumidas sem reenviar o array de eventos a cada segundo. Depois que o estado for `ready` ou `incomplete`, o link **Baixar eventos capturados (JSON)** consulta `/api/audio/diagnostics/capture/report` com o trace MIDI completo e os snapshots PCM. O limite do histórico de anomalias PCM é 16.384 eventos; o relatório indica truncamento se mais eventos que esse limite ocorrerem durante a captura.
+
+As estatísticas distinguem eventos planejados, agendados, enviados pelo scheduler e aplicados em frames PCM. Incluem distribuição e sequência máxima de pitches planejados e renderizados, intervalos, duração planejada e efetiva PCM, velocity, intervals entre ataques, overlaps, retriggers, note-offs ausentes/atrasados/não aplicados, supressões por mute, IDs duplicados, frases repetidas, reuso de motivos entre frases e dimensões consumidas. Repetições são descritas; não são removidas nem classificadas automaticamente como defeito. A semelhança de contorno intervalar entre frases é apenas candidata a transformação, não prova de intenção composicional.
+
+O replay converte os frames note-on/note-off efetivamente capturados em deadlines monotônicos relativos. Ele pausa o compositor, remove temporariamente os eventos futuros do scheduler e os recoloca ao restaurar o estado; o relógio musical do scheduler fica congelado durante o replay. Os comandos MIDI de diagnóstico vão ao worker de áudio e não abrem caminho para novas decisões do compositor. O programa é a variável principal alterada. Bypass, volume, sample rate, tamanho e capacidade de fila permanecem registrados; volume não é normalizado entre presets. O job informa o preset efetivo e snapshots/deltas PCM de tempo real.
+
+### Testes de síntese e PCM offline
+
+Os testes explícitos A–J cobrem nota isolada, sustentação, repetição lenta/rápida, alternância de pitches, retrigger antes do release natural, três velocities, durações diferentes, sobreposição de pitches e encerramento com all-notes-off. O seletor aceita somente os cinco programas da tabela. Para a comparação pedida, executar os casos A–J separadamente com Muted Guitar (28) e depois Flute (73) ou Violin (40). Todos os jobs live guardam as configurações anteriores, silenciam o restante da composição, usam DSP em bypass e tentam restaurar programa, mute e efeitos ao terminar ou cancelar. Há também a ação **Restaurar configuração original**.
+
+O render offline instancia `FluidSynthPCM` com o SoundFont verificado/configurado, aplica os mesmos eventos e frames relativos, taxa de amostragem e volume mestre, sem Pedalboard e sem PortAudio. O WAV é temporário em `%TEMP%\hardware-pulse-phase8-1-diagnostics\` e pode ser reproduzido/baixado pelo dashboard. Não há funcionalidade de exportação geral. O resultado registra preset consultado, frames, duração, picos/full-scale antes e depois do volume, clipping após escala e saltos de amostra entre blocos da configuração de referência. O delta das métricas de tempo real durante o render é reportado à parte; render offline não é apresentado como saída do dispositivo.
+
+O callback PCM registra, em buffer limitado, underflow do dispositivo, underrun e frames de silêncio, erro de callback, gap de sequência e saltos de fronteira acima de 0,5. Cada registro tem timestamp monotônico e frames já consumidos. O comando MIDI tem timestamp monotônico de aplicação e frame produzido. O relatório conta aproximações temporais numa janela de `latência reportada + PCM enfileirado + um bloco`, quando esses valores estão disponíveis. São estágios diferentes do pipeline: proximidade temporal não prova que uma nota causou um estalo. O limite de delta 0,5 também não classifica um transiente como audível.
+
+Não foi identificado nem corrigido nesta implementação um defeito de síntese, duração, velocity, retrigger, note-off ou PCM que esteja comprovadamente causando o estalo. A evidência humana confirma a associação com Lead/Mute Guitar naquela sessão; a causa interna continua aberta. Nenhuma alteração foi feita no compositor, na harmonia ou nos programas permanentes; nenhuma dependência foi adicionada.
+
+### Rotas e execução nativa Windows
+
+Com `PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED=true`, as rotas de sessão, captura, relatório, replay, testes, render WAV, cancelamento e restauração permanecem restritas a cliente loopback. O relatório completo só é enviado por requisição explícita. A página reutiliza o card existente de diagnóstico.
+
+Quando esta revisão estiver publicada em `origin/feat/audio-diagnostics-8-1`, no PowerShell dentro do repositório Windows:
+
+```powershell
+git status --short --branch
+git fetch origin
+git switch feat/audio-diagnostics-8-1
+git pull --ff-only origin feat/audio-diagnostics-8-1
+uv sync --locked --extra audio
+uv run pytest -q
+uv run ruff check .
+```
+
+Configure o mesmo SoundFont e a pasta `bin` do FluidSynth verificado usados na execução Windows anterior. Preserve taxa, bloco, capacidade, dispositivo e master volume para comparar:
+
+```powershell
+$env:PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED = "true"
+$env:PC_MUSIC_AUDIO_BACKEND = "pcm"
+$env:PC_MUSIC_AUDIO_EFFECTS_ENABLED = "false"
+$env:PC_MUSIC_AUDIO_QUEUE_BLOCKS = "4"
+$env:PC_MUSIC_AUDIO_PREBUFFER_BLOCKS = "1"
+$env:PC_MUSIC_AUDIO_MASTER_VOLUME = "0.25"
+uv run hardware-pulse
+```
+
+No dashboard, aguarde o primeiro snapshot real do computador e confira o preset do Lead. Inicie a captura e mantenha o app aberto por 60 segundos; aguarde `ready` antes de baixar o JSON. Para A/B, use a mesma captura, escolha os índices `28`, `0`, `24`, `73` e `40`, e acione **Reproduzir captura** em cada execução. Não capture novamente entre esses cinco replays. Para comparar áudio offline, renderize a mesma captura para cada índice e baixe/reproduza cada WAV antes do próximo render.
+
+Execute **Testes A–J** com índice 28 e depois 73 (ou 40). O DSP fica em bypass em cada job. O teste não é de composição autônoma. Use **Restaurar configuração original** ao final se o dashboard indicar que há uma configuração salva.
+
+Salve o relatório e o estado final reais localmente no PowerShell:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8321/api/audio/diagnostics/capture/report |
+  ConvertTo-Json -Depth 50 |
+  Set-Content -Encoding utf8 .\pc-music-lead-capture.json
+Invoke-RestMethod http://127.0.0.1:8321/api/audio/diagnostics/session |
+  ConvertTo-Json -Depth 30 |
+  Set-Content -Encoding utf8 .\pc-music-audio-session.json
+```
+
+O coletor `memory.page_faults.per_second` corrigido em `1931ade` passou nos testes deste host via fixture portátil `proc_root`; isso não substitui a execução `uv run pytest -q` no Windows nativo. Não declarar aprovação Windows sem esse comando e sem ouvir a saída.
+
+### Validação e estado desta implementação
+
+Validação local WSL2 após a implementação: `.venv/bin/ruff check .` passou; `.venv/bin/python -m pytest -q` resultou em **455 aprovados, 1 ignorado e 1 aviso**. O teste ignorado usa socket local, bloqueado pelo sandbox; o aviso é uma depreciação transitiva do FastAPI. `git diff --check` passou. A suíte não carrega FluidSynth, PortAudio nem SoundFont. Node.js não está instalado, portanto a sintaxe do JavaScript não foi validada por Node. Testes com dublês validam contratos e análise, não saída sonora real.
+
+O commit base local/remoto é `1931ade`. As alterações desta continuação ainda estão sem commit e push; os arquivos históricos `HARDWARE_PULSE_DEVELOPMENT_PLAN.md` e `docs/baseline-validation.md` seguem não rastreados e fora deste trabalho. `develop` continua em `f2acb7f`. Nenhum merge foi feito e a Fase 9 não foi iniciada. A avaliação auditiva A/B da captura, nomes efetivos dos presets no SoundFont do Windows, testes A–J ao vivo, WAV renderizado com FluidSynth nativo, contadores Windows e sessão de 30 minutos continuam pendentes. A associação auditiva reportada com Lead/Mute Guitar está registrada; não há causa técnica confirmada nem correção de áudio comprovada.

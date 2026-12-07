@@ -8,7 +8,7 @@ import math
 import threading
 from collections import deque
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Callable, Literal, Protocol
 
 from hardware_pulse.contracts import AudioBackend
 from hardware_pulse.music.events import MusicalEvent
@@ -68,8 +68,11 @@ class MusicalScheduler:
         clock: MonotonicClock | None = None,
         max_lateness_seconds: float = 0.075,
         max_pending_items: int = 4096,
+        event_observer: Callable[[str, MusicalEvent, float, float, float | None, str | None], None]
+        | None = None,
     ) -> None:
         self.backend = backend
+        self.event_observer = event_observer
         self.clock = clock or SystemMonotonicClock()
         self._validate_bpm(bpm)
         if not math.isfinite(max_lateness_seconds) or max_lateness_seconds < 0:
@@ -226,7 +229,8 @@ class MusicalScheduler:
             self._paused = True
             try:
                 for key, event in tuple(self._active_notes.items()):
-                    self.backend.stop_note(event.instrument, event.pitch)
+                    self._stop_backend_event(event, now, now)
+                    self._observe_event("note_off", event, now, now, reason="pause")
                     self._active_notes.pop(key, None)
                     self._known_ids.discard(event.event_id)
                     self._cancelled_ids.add(event.event_id)
@@ -262,6 +266,7 @@ class MusicalScheduler:
             raise TypeError("O scheduler aceita apenas MusicalEvent validados.")
         if not materialized:
             return
+        scheduled: list[tuple[MusicalEvent, float, float]] = []
         with self._condition:
             self._require_started()
             if self._stop_requested:
@@ -277,8 +282,58 @@ class MusicalScheduler:
                 raise OverflowError("A fila do scheduler atingiu o limite de eventos pendentes.")
             for event in materialized:
                 self._known_ids.add(event.event_id)
+                scheduled.append(
+                    (
+                        event,
+                        self._time_at_beat_locked(event.start_beat),
+                        self._time_at_beat_locked(event.end_beat),
+                    )
+                )
                 self._push(_QueueItem("on", event, event.start_beat))
             self._condition.notify_all()
+        observed_at = self.clock.monotonic()
+        for event, deadline, end_deadline in scheduled:
+            self._observe_event("scheduled", event, deadline, observed_at, end_deadline)
+
+    def clear_pending(self) -> int:
+        """Discard future scheduler items while paused; pause() has released active notes."""
+        with self._condition:
+            self._require_started()
+            if not self._paused:
+                raise RuntimeError("A fila só pode ser limpa com o scheduler pausado.")
+            pending_ids = {
+                item.event.event_id
+                for _, _, _, item in self._queue
+                if item.kind == "on"
+            }
+            self._queue.clear()
+            self._known_ids.clear()
+            self._cancelled_ids.clear()
+            self._cancelled_events += len(pending_ids)
+            self._condition.notify_all()
+            return len(pending_ids)
+
+    def take_pending_events(self) -> tuple[MusicalEvent, ...]:
+        """Remove pending note-ons while retaining their event objects for later restoration."""
+        with self._condition:
+            self._require_started()
+            if not self._paused:
+                raise RuntimeError(
+                    "Eventos pendentes só podem ser preservados com o scheduler pausado."
+                )
+            unique = {
+                item.event.event_id: item.event
+                for _, _, _, item in self._queue
+                if item.kind == "on"
+            }
+            self._queue.clear()
+            self._known_ids.clear()
+            self._cancelled_ids.clear()
+            self._cancelled_events += len(unique)
+            self._condition.notify_all()
+            return tuple(
+                sorted(unique.values(), key=lambda event: (event.start_beat, event.event_id))
+            )
 
     def cancel(self, event_id: str) -> bool:
         with self._condition:
@@ -403,27 +458,37 @@ class MusicalScheduler:
                     expired = self._time_at_beat_locked(event.end_beat) <= now
                     if lateness > self.max_lateness_seconds or expired:
                         self._late_note_ons_dropped += 1
+                        self._observe_event(
+                            "dropped_note_on",
+                            event,
+                            deadline,
+                            now,
+                            reason="expired" if expired else "maximum_lateness",
+                        )
                         self._known_ids.discard(event.event_id)
                         return
                     key = (event.channel, event.pitch)
                     previous = self._active_notes.get(key)
                     if previous is not None:
                         self._same_pitch_retriggers += 1
-                        stop_at = getattr(self.backend, "stop_note_at", None)
-                        if callable(stop_at):
-                            stop_at(previous.instrument, previous.pitch, deadline, now)
-                        else:
-                            self.backend.stop_note(previous.instrument, previous.pitch)
+                        self._stop_backend_event(previous, deadline, now)
+                        self._observe_event(
+                            "note_off", previous, deadline, now, reason="same_pitch_retrigger"
+                        )
                         self._active_notes.pop(key, None)
                         self._known_ids.discard(previous.event_id)
                         self._cancelled_ids.add(previous.event_id)
                         self._note_offs += 1
 
+                    play_event_at = getattr(self.backend, "play_musical_event_at", None)
                     play_at = getattr(self.backend, "play_note_at", None)
-                    if callable(play_at):
+                    if callable(play_event_at):
+                        play_event_at(event, deadline, now)
+                    elif callable(play_at):
                         play_at(event.instrument, event.pitch, event.velocity, deadline, now)
                     else:
                         self.backend.play_note(event.instrument, event.pitch, event.velocity)
+                    self._observe_event("note_on", event, deadline, now)
                     self._active_notes[key] = event
                     self._note_ons += 1
                     self._push(_QueueItem("off", event, event.end_beat))
@@ -433,11 +498,8 @@ class MusicalScheduler:
                 key = (event.channel, event.pitch)
                 active = self._active_notes.get(key)
                 if active is not None and active.event_id == event.event_id:
-                    stop_at = getattr(self.backend, "stop_note_at", None)
-                    if callable(stop_at):
-                        stop_at(event.instrument, event.pitch, deadline, now)
-                    else:
-                        self.backend.stop_note(event.instrument, event.pitch)
+                    self._stop_backend_event(event, deadline, now)
+                    self._observe_event("note_off", event, deadline, now)
                     self._active_notes.pop(key, None)
                     self._note_offs += 1
                 else:
@@ -479,7 +541,9 @@ class MusicalScheduler:
         self._cancelled_ids.clear()
         for event in tuple(self._active_notes.values()):
             try:
-                self.backend.stop_note(event.instrument, event.pitch)
+                now = self.clock.monotonic()
+                self._stop_backend_event(event, now, now)
+                self._observe_event("note_off", event, now, now, reason="shutdown")
                 self._note_offs += 1
                 self._forced_note_offs_on_shutdown += 1
             except Exception:
@@ -492,3 +556,30 @@ class MusicalScheduler:
         self._started = False
         self._stopped = True
         self._condition.notify_all()
+
+    def _stop_backend_event(self, event: MusicalEvent, deadline: float, now: float) -> None:
+        stop_event_at = getattr(self.backend, "stop_musical_event_at", None)
+        stop_at = getattr(self.backend, "stop_note_at", None)
+        if callable(stop_event_at):
+            stop_event_at(event, deadline, now)
+        elif callable(stop_at):
+            stop_at(event.instrument, event.pitch, deadline, now)
+        else:
+            self.backend.stop_note(event.instrument, event.pitch)
+
+    def _observe_event(
+        self,
+        kind: str,
+        event: MusicalEvent,
+        deadline: float,
+        observed_at: float,
+        end_deadline: float | None = None,
+        reason: str | None = None,
+    ) -> None:
+        observer = self.event_observer
+        if observer is None:
+            return
+        try:
+            observer(kind, event, deadline, observed_at, end_deadline, reason)
+        except Exception:
+            logger.exception("Falha isolada no observador de eventos MIDI.")
