@@ -13,9 +13,10 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from hardware_pulse.api.server import create_app
-from hardware_pulse.config import AppConfig
+from hardware_pulse.config import AppConfig, CompositionConfig, OrchestrationConfig
 from hardware_pulse.music.composer_engine import ComposerEngine, CompositionSnapshot
 from hardware_pulse.music.composition import AutonomousComposerEngine
+from hardware_pulse.music.orchestration import OrchestratedComposerEngine, OrchestrationEngine
 from hardware_pulse.telemetry.collectors.system import detect_environment
 from hardware_pulse.telemetry.models import TelemetrySnapshot
 from hardware_pulse.telemetry.musical_mapping import MusicalTelemetryMapper
@@ -447,6 +448,75 @@ def test_audio_diagnostic_api_rejects_non_loopback_clients_and_foreign_origins()
 
     assert remote.value.status_code == 403
     assert foreign_origin.value.status_code == 403
+
+
+def test_orchestration_api_exposes_diagnostics_and_local_controls() -> None:
+    orchestration_config = OrchestrationConfig(enabled=True)
+    composer = OrchestratedComposerEngine(
+        AutonomousComposerEngine(),
+        OrchestrationEngine(orchestration_config, seed=7),
+    )
+    composer.orchestration.choose_formation(0, None)
+    config = AppConfig(
+        composition=CompositionConfig(mode="autonomous"),
+        orchestration=orchestration_config,
+    )
+    app = create_app(composer=composer, monitor=StubMonitor(), config=config)
+    operations = app.openapi()["paths"]
+    get_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/orchestration"
+    )
+    mute_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/orchestration/roles/{role}/mute"
+    )
+    solo_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/orchestration/solo"
+    )
+    mix_endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/api/orchestration/roles/{role}/mix"
+    )
+
+    result = asyncio.run(get_endpoint(make_api_request("GET", "/api/orchestration")))
+    mute = asyncio.run(
+        mute_endpoint(
+            "lead",
+            make_api_request("PUT", "/api/orchestration/roles/lead/mute", {"muted": True}),
+        )
+    )
+    solo = asyncio.run(
+        solo_endpoint(make_api_request("PUT", "/api/orchestration/solo", {"role": "bass"}))
+    )
+    mix = asyncio.run(
+        mix_endpoint(
+            "pad",
+            make_api_request("PUT", "/api/orchestration/roles/pad/mix", {"volume": 90, "pan": 70}),
+        )
+    )
+
+    assert result["enabled"] is True
+    assert result["available_catalog_programs"] == 128
+    assert mute == {"role": "lead", "muted": True}
+    assert solo == {"solo": "bass"}
+    assert mix == {"role": "pad", "volume": 90, "pan": 70}
+    for path in (
+        "/api/orchestration",
+        "/api/orchestration/roles/{role}/mute",
+        "/api/orchestration/solo",
+        "/api/orchestration/roles/{role}/mix",
+    ):
+        assert all(
+            parameter.get("name") != "request"
+            for operation in operations[path].values()
+            for parameter in operation.get("parameters", [])
+        )
 
 
 def make_api_request(method, path, body=None, *, headers=None, client=("127.0.0.1", 8000)):

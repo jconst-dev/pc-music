@@ -7,6 +7,7 @@ from hardware_pulse.config import (
     CompositionConfig,
     ConfigurationError,
     MusicalMappingConfig,
+    OrchestrationConfig,
     TelemetryIntervals,
     TelemetryPlatformOptions,
 )
@@ -74,6 +75,33 @@ def test_autonomous_composer_configuration_is_explicit_and_bounded() -> None:
         ("coerência_harmônica", 4.0),
         ("variedade", 1.0),
     )
+
+
+def test_advanced_orchestration_is_opt_in_and_configurable() -> None:
+    defaults = AppConfig()
+    assert defaults.orchestration.enabled is False
+    config = AppConfig.from_env(
+        {
+            "PC_MUSIC_COMPOSER_MODE": "autonomous",
+            "PC_MUSIC_ORCHESTRATION_ENABLED": "true",
+            "PC_MUSIC_ORCHESTRATION_MAX_INSTRUMENTS": "4",
+            "PC_MUSIC_ORCHESTRATION_MAX_POLYPHONY": "18",
+            "PC_MUSIC_ORCHESTRATION_MIN_DWELL_PHRASES": "3",
+            "PC_MUSIC_ORCHESTRATION_ALLOWED_FAMILIES": "Piano, Synth Lead, Bass",
+        }
+    )
+    assert config.orchestration.enabled is True
+    assert config.orchestration.maximum_active_instruments == 4
+    assert config.orchestration.maximum_polyphony == 18
+    assert config.orchestration.minimum_dwell_phrases == 3
+    assert config.orchestration.allowed_families == ("Piano", "Synth Lead", "Bass")
+
+
+def test_advanced_orchestration_requires_autonomous_mode_and_valid_families() -> None:
+    with pytest.raises(ConfigurationError, match="autonomous"):
+        AppConfig.from_env({"PC_MUSIC_ORCHESTRATION_ENABLED": "true"})
+    with pytest.raises(ConfigurationError, match="família GM"):
+        OrchestrationConfig(allowed_families=("Unknown family",))
 
 
 @pytest.mark.parametrize(

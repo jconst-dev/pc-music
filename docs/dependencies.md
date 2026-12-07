@@ -37,6 +37,15 @@ Não foi adicionada dependência Python, nativa ou de frontend. Elegibilidade, t
 
 O pacote `hardware_pulse.music.theory` usa apenas a biblioteca padrão (`dataclasses`, `fractions`, `itertools`, `math` e coleções/tipos padrão). Não foi adicionada dependência Python ou nativa, incluindo music21 ou NumPy; `pyproject.toml` e `uv.lock` não foram alterados. Importar os modelos teóricos não importa FluidSynth, Pedalboard, NVML nem inicializa dispositivo de áudio ou coletor.
 
+### Orquestração da Fase 9
+
+Não foram adicionadas dependências Python ou nativas e não foram alterados
+`pyproject.toml` ou `uv.lock`. Catálogo, perfis, seleção, limites, agendamento
+headless e relatório JSONL usam a biblioteca padrão. O benchmark reutiliza
+`psutil`, já declarado no grupo principal, e os coletores reais do projeto. GM,
+FluidSynth, SoundFont e capacidades dos presets não são dependências instaladas
+automaticamente; a disponibilidade nativa continua específica do ambiente.
+
 ## Resolução e instalação reproduzível
 
 - `requires-python` fixa a plataforma validada como candidata: Python 3.12 (`>=3.12,<3.13`). PyPI declara suporte a 3.12 para FastAPI, Uvicorn, pyFluidSynth, Pedalboard, Pytest e psutil; isso confirma compatibilidade declarada por upstream, não execução real em Windows.

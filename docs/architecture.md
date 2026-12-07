@@ -25,6 +25,7 @@ src/hardware_pulse/
 │   ├── events.py                 # evento MIDI validado e baseado em beats
 │   ├── scheduler.py              # deadlines monotônicos, note-on/off e cancelamento
 │   ├── sequencer.py              # produtor de passos sem sleeps acumulativos
+│   ├── orchestration/            # catálogo GM, perfis e seleção opt-in de formação
 │   └── theory/                   # teoria/análise musical determinística e independente
 │       ├── notes.py / intervals.py / scales.py / keys.py
 │       ├── chords.py / harmony.py / cadences.py
@@ -39,6 +40,26 @@ src/hardware_pulse/
 │       └── linux_advanced.py      # PSI, diskstats e perf_event_open opcional
 └── web/                          # dashboard local e offline
 ```
+
+## Extensão experimental da Fase 9
+
+O ramo `feat/advanced-orchestration` adiciona
+`music/orchestration/` como camada opt-in entre o compositor autônomo e os eventos
+do sequenciador. O pacote separa catálogo GM, perfis heuristicamente descritos,
+alocação limitada de canais, percussão e seleção de formação. A aplicação envolve
+o compositor existente com `OrchestratedComposerEngine` somente quando a
+orquestração está habilitada; o modo padrão e a formação de cinco papéis
+permanecem inalterados.
+
+Os eventos preservam IDs e papéis de origem, podendo carregar programa, canal,
+articulação e control changes. O worker existente do FluidSynth continua sendo o
+único proprietário do estado nativo e recebe seleção de programa, mixagem e notas
+em ordem FIFO. O callback de áudio não executa seleção nem planejamento.
+
+O contrato de preset separa catálogo GM de preset efetivamente verificado pelo
+SoundFont. Composição, telemetria, API e web continuam no mesmo processo; não
+foram introduzidos serviços, bancos de dados ou dependências. A descrição e as
+limitações desta extensão estão em [advanced-orchestration.md](advanced-orchestration.md).
 
 Os wrappers no diretório raiz preservam imports de versões anteriores. `src/` é a implementação oficial.
 

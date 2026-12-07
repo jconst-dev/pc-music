@@ -4,6 +4,7 @@ let cpuContext;
 let requestPending = false;
 let diagnosticControlsReady = false;
 let diagnosticSessionPending = false;
+let orchestrationControlsReady = false;
 
 const diagnosticRoles = ['keys', 'pad', 'bass', 'lead', 'drums'];
 const diagnosticEffects = ['compressor', 'lowpass', 'distortion', 'bitcrusher', 'delay', 'reverb', 'limiter'];
@@ -117,9 +118,104 @@ function updateUI(data) {
     updateMusic(data.music, data.musical_mapping);
     updateAdvancedTelemetry(snapshot);
     updateMusicalMapping(data.musical_mapping);
+    updateOrchestration(data.orchestration);
     updateAudioDiagnostics(
         data.audio_diagnostics, data.musical_events, data.scheduler, data.sequencer,
     );
+}
+
+function initializeOrchestrationControls() {
+    if (orchestrationControlsReady) return;
+    orchestrationControlsReady = true;
+    const container = document.getElementById('orchestration-role-controls');
+    for (const role of diagnosticRoles) {
+        const group = makeElement('div', 'diagnostic-role-group');
+        const mute = makeElement('button', 'diagnostic-role', `${role}: silenciar`);
+        mute.type = 'button';
+        mute.dataset.role = role;
+        mute.dataset.action = 'mute';
+        mute.addEventListener('click', () => {
+            const muted = mute.getAttribute('aria-pressed') !== 'true';
+            return sendOrchestrationRequest(`/api/orchestration/roles/${role}/mute`, { muted });
+        });
+        const solo = makeElement('button', 'diagnostic-role', `${role}: solo`);
+        solo.type = 'button';
+        solo.dataset.role = role;
+        solo.dataset.action = 'solo';
+        solo.addEventListener('click', () => sendOrchestrationRequest('/api/orchestration/solo', {
+            role: solo.getAttribute('aria-pressed') === 'true' ? null : role,
+        }));
+        group.append(mute, solo);
+        container.append(group);
+    }
+    document.getElementById('orchestration-solo-clear')?.addEventListener('click', () => (
+        sendOrchestrationRequest('/api/orchestration/solo', { role: null })
+    ));
+    document.getElementById('orchestration-mix-apply')?.addEventListener('click', () => {
+        const role = document.getElementById('orchestration-mix-role').value;
+        const volume = Number(document.getElementById('orchestration-volume').value);
+        const pan = Number(document.getElementById('orchestration-pan').value);
+        return sendOrchestrationRequest(`/api/orchestration/roles/${role}/mix`, { volume, pan });
+    });
+}
+
+function updateOrchestration(orchestration) {
+    const panel = document.getElementById('orchestration-panel');
+    if (!panel) return;
+    panel.hidden = !orchestration?.enabled;
+    if (!orchestration?.enabled) return;
+    initializeOrchestrationControls();
+    const assignments = orchestration.assignments || [];
+    text('orchestration-mode', `${orchestration.mode} · ${orchestration.formation_name}`);
+    const summary = [
+        ['Programas catalogados', `${orchestration.available_catalog_programs ?? 0}/128; disponibilidade SoundFont não presumida`],
+        ['Limites', `${assignments.length} papéis ativos · polifonia lógica máx. ${orchestration.global_polyphony_limit} · notas projetadas ${orchestration.active_projected_notes}`],
+        ['Seleção', `${orchestration.candidates_evaluated_total} candidatos avaliados · ${orchestration.candidates_rejected_total} rejeitados · ${orchestration.operations_total} verificações · planejamento p50/p95/p99 ${Number(orchestration.planning_time_percentiles_ms?.p50 || 0).toFixed(3)}/${Number(orchestration.planning_time_percentiles_ms?.p95 || 0).toFixed(3)}/${Number(orchestration.planning_time_percentiles_ms?.p99 || 0).toFixed(3)} ms`],
+        ['Telemetria aceita / rejeitada', `${(orchestration.dimensions_used || []).join(', ') || 'nenhuma dimensão elegível'} · rejeições ${JSON.stringify(orchestration.dimensions_rejected || [])}`],
+        ['Limites e eventos', `${orchestration.instruments_dropped_by_limit} instrumentos reduzidos · ${orchestration.events_dropped_by_limits} eventos descartados · duplicatas simultâneas ${orchestration.duplicate_pitch_drops} · retriggers de percussão ${orchestration.percussion_retrigger_drops} · faixa recomendada ${orchestration.profile_limit_hits} · polifonia por perfil ${orchestration.profile_polyphony_drops} · polifonia global ${orchestration.global_polyphony_drops} · espaçamento de ataque ${orchestration.attack_spacing_drops}`],
+        ['Transições e fallback', `${orchestration.changes} mudanças · ${(orchestration.fallbacks || []).join('; ') || 'nenhum fallback registrado'}`],
+        ['Contraponto', `cruzamentos remanescentes ${orchestration.voice_crossings_remaining ?? 0} · movimentos ${JSON.stringify(orchestration.counterpoint_motion_counts || {})}`],
+    ];
+    renderRows('orchestration-summary', summary);
+    const muted = new Set(orchestration.muted_roles || []);
+    for (const button of document.querySelectorAll('#orchestration-role-controls button')) {
+        const isMuted = muted.has(button.dataset.role);
+        const isSolo = orchestration.solo_role === button.dataset.role;
+        button.setAttribute('aria-pressed', button.dataset.action === 'mute' ? String(isMuted) : String(isSolo));
+    }
+    const instrumentRows = assignments.map((item) => {
+        const requested = item.program_index_0_based === null
+            ? 'GM percussion / SoundFont-dependent'
+            : `GM ${item.program_number_1_based} · índice ${item.program_index_0_based} · ${item.requested_program_name}`;
+        const effective = item.preset_verified
+            ? `${item.effective_preset_name || 'nome indisponível'} · programa ${item.effective_program_index_0_based} · SFID ${item.soundfont_id}`
+            : `não verificado${item.effective_program_index_0_based === null ? '' : ` · índice ${item.effective_program_index_0_based}`}`;
+        return [
+            `${item.source_role} · ${item.musical_role}`,
+            `${requested} · ${item.family || 'Percussion'} · canal ${item.channel_number_1_based} · ${item.availability} · preset efetivo: ${effective} · score ${Number(item.score).toFixed(3)} · ${item.reason.join(', ')}`,
+        ];
+    });
+    renderRows('orchestration-instruments', instrumentRows);
+}
+
+async function sendOrchestrationRequest(path, payload) {
+    const feedback = document.getElementById('orchestration-feedback');
+    if (feedback) feedback.textContent = 'Aplicando controle MIDI…';
+    try {
+        const response = await fetch(path, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+        if (feedback) feedback.textContent = 'Controle aplicado à formação atual.';
+        return result;
+    } catch (error) {
+        console.error('Falha no controle de orquestração:', error);
+        if (feedback) feedback.textContent = `Controle não aplicado: ${error.message}`;
+        return null;
+    }
 }
 
 function initializeAudioDiagnosticControls() {

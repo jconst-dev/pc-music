@@ -53,3 +53,24 @@ def test_musical_event_requires_nonempty_id() -> None:
 
     with pytest.raises(ValueError, match="event_id"):
         MusicalEvent(None, "keys", 60, 100, 0, 1)
+
+
+def test_dynamic_instrument_event_requires_and_validates_explicit_midi_channel() -> None:
+    event = MusicalEvent(
+        "orchestrated",
+        "gm:028",
+        60,
+        96,
+        0.0,
+        1.0,
+        channel=4,
+        role="lead",
+        program_index_0_based=28,
+    )
+    assert event.channel == 4
+    assert event.role == "lead"
+    assert event.program_index_0_based == 28
+    with pytest.raises(ValueError, match="Instrumento desconhecido"):
+        MusicalEvent("no-channel", "gm:028", 60, 96, 0.0, 1.0)
+    with pytest.raises(ValueError, match="Canal MIDI inválido"):
+        MusicalEvent("bad-channel", "gm:028", 60, 96, 0.0, 1.0, channel=16)

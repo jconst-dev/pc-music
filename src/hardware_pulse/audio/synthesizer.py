@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from hardware_pulse.music.events import CHANNEL_FOR_INSTRUMENT
+from hardware_pulse.music.orchestration.catalog import GM_PROGRAMS
 
 
 class SynthesizerError(RuntimeError):
@@ -15,16 +16,7 @@ class SynthesizerError(RuntimeError):
 
 PROGRAMS = {"keys": 4, "pad": 89, "bass": 35, "lead": 28}
 
-GM_PROGRAM_NAMES = {
-    0: "Acoustic Grand Piano",
-    24: "Nylon Guitar",
-    4: "Electric Piano 1",
-    28: "Muted Guitar",
-    35: "Slap Bass 1",
-    40: "Violin",
-    73: "Flute",
-    89: "Pad 2 (warm)",
-}
+GM_PROGRAM_NAMES = {item.index_0_based: item.name for item in GM_PROGRAMS}
 
 DIAGNOSTIC_PROGRAMS = {
     28: "Muted Guitar",
@@ -97,7 +89,7 @@ class FluidSynthPCM:
         synth = self.synth
         if synth is None:
             return
-        for channel in sorted(set(CHANNEL_FOR_INSTRUMENT.values())):
+        for channel in range(16):
             synth.cc(channel, 123, 0)
 
     def get_channel_programs(self) -> dict[str, dict[str, Any]]:
@@ -115,15 +107,41 @@ class FluidSynthPCM:
         if self._soundfont_id is None:
             raise SynthesizerError("Nenhum SoundFont está carregado.")
         channel = CHANNEL_FOR_INSTRUMENT[instrument]
-        result = self._require_synth().program_select(
-            channel, self._soundfont_id, bank, program
-        )
+        return self.select_channel_program(channel, program, bank, instrument_id=instrument)
+
+    def select_channel_program(
+        self,
+        channel: int,
+        program: int,
+        bank: int = 0,
+        *,
+        instrument_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Select and query a program on any conventional channel without opening a driver."""
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError("channel deve estar entre 0 e 15.")
+        if isinstance(program, bool) or not isinstance(program, int) or not 0 <= program <= 127:
+            raise ValueError("program deve ser um índice MIDI entre 0 e 127.")
+        if isinstance(bank, bool) or not isinstance(bank, int) or not 0 <= bank <= 16_383:
+            raise ValueError("bank deve estar entre 0 e 16383.")
+        if instrument_id is not None and (not isinstance(instrument_id, str) or not instrument_id):
+            raise ValueError("instrument_id precisa ser texto não vazio.")
+        if self._soundfont_id is None:
+            raise SynthesizerError("Nenhum SoundFont está carregado.")
+        result = self._require_synth().program_select(channel, self._soundfont_id, bank, program)
         if isinstance(result, int) and result < 0:
             raise SynthesizerError("FluidSynth rejeitou a seleção de programa.")
-        self._channel_programs = self._read_channel_programs(
-            requested_overrides={instrument: (program, bank)}
+        name = instrument_id or f"channel:{channel}"
+        details = self._read_channel_info(
+            channel,
+            instrument_id=name,
+            requested_program=program,
+            requested_bank=bank,
         )
-        return self._channel_programs[instrument].copy()
+        programs = getattr(self, "_channel_programs", {})
+        programs[name] = details
+        self._channel_programs = programs
+        return details.copy()
 
     def _read_channel_programs(
         self,
@@ -165,43 +183,90 @@ class FluidSynthPCM:
                     gm_program=selected + 1,
                     gm_name=GM_PROGRAM_NAMES.get(selected),
                     bank=requested_bank,
-                    selection_source="program_select",
+                    selection_source=(
+                        "program_select"
+                        if instrument in requested_overrides
+                        or (selected is not None and instrument != "drums")
+                        else "soundfont_default"
+                    ),
                 )
             if callable(channel_info):
-                try:
-                    info = channel_info(channel)
-                    if isinstance(info, dict):
-                        soundfont_id = info.get("sfont_id", info.get("sfid"))
-                        bank = info.get("bank_num", info.get("bank"))
-                        program = info.get("prog_num", info.get("program"))
-                        preset_name = info.get("preset_name", info.get("name"))
-                    elif isinstance(info, (tuple, list)) and len(info) >= 4:
-                        soundfont_id, bank, program, preset_name = info[:4]
-                    else:
-                        continue
-                    if isinstance(program, int) and 0 <= program <= 127:
-                        if isinstance(preset_name, bytes):
-                            preset_name = preset_name.decode("utf-8", errors="replace")
-                        details.update(
-                            available=True,
-                            program=program,
-                            program_index_0_based=program,
-                            gm_program=program + 1,
-                            gm_name=GM_PROGRAM_NAMES.get(program),
-                            bank=bank,
-                            soundfont_id=soundfont_id,
-                            verified=True,
-                            soundfont_preset=(
-                                str(preset_name) if preset_name is not None else None
-                            ),
-                            selection_source=(
-                                "program_select" if instrument in PROGRAMS else "soundfont_default"
-                            ),
-                        )
-                except Exception:
-                    # Keep the explicit program_select evidence if querying the binding fails.
-                    pass
+                details = self._read_channel_info(
+                    channel,
+                    instrument_id=instrument,
+                    requested_program=selected,
+                    requested_bank=requested_bank if selected is not None else None,
+                    details=details,
+                )
             result[instrument] = details
+        return result
+
+    def _read_channel_info(
+        self,
+        channel: int,
+        *,
+        instrument_id: str,
+        requested_program: int | None,
+        requested_bank: int | None,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        result = dict(details or {})
+        result.update(
+            channel=channel,
+            available=requested_program is not None,
+            program=requested_program,
+            program_index_0_based=requested_program,
+            gm_program=None if requested_program is None else requested_program + 1,
+            gm_name=GM_PROGRAM_NAMES.get(requested_program),
+            bank=requested_bank,
+            soundfont_id=None,
+            soundfont_preset=None,
+            verified=False,
+            requested_program_index_0_based=requested_program,
+            requested_gm_program_1_based=(
+                None if requested_program is None else requested_program + 1
+            ),
+            requested_bank=requested_bank,
+            requested_soundfont_id=getattr(self, "_soundfont_id", None),
+            instrument_id=instrument_id,
+            selection_source="program_select"
+            if requested_program is not None
+            else "soundfont_default",
+        )
+        channel_info = getattr(self._require_synth(), "channel_info", None)
+        if not callable(channel_info):
+            return result
+        try:
+            info = channel_info(channel)
+            if isinstance(info, dict):
+                soundfont_id = info.get("sfont_id", info.get("sfid"))
+                bank = info.get("bank_num", info.get("bank"))
+                program = info.get("prog_num", info.get("program"))
+                preset_name = info.get("preset_name", info.get("name"))
+            elif isinstance(info, (tuple, list)) and len(info) >= 4:
+                soundfont_id, bank, program, preset_name = info[:4]
+            else:
+                return result
+            if isinstance(program, int) and 0 <= program <= 127:
+                if isinstance(preset_name, bytes):
+                    preset_name = preset_name.decode("utf-8", errors="replace")
+                result.update(
+                    available=True,
+                    program=program,
+                    program_index_0_based=program,
+                    gm_program=program + 1,
+                    gm_name=GM_PROGRAM_NAMES.get(program),
+                    bank=bank,
+                    soundfont_id=soundfont_id,
+                    verified=True,
+                    soundfont_preset=str(preset_name) if preset_name is not None else None,
+                    selection_source=(
+                        "program_select" if requested_program is not None else "soundfont_default"
+                    ),
+                )
+        except Exception:
+            # Requested values remain visible; they are not promoted to verified presets.
+            pass
         return result
 
     def control_change(self, channel: int, controller: int, value: int) -> None:
@@ -235,7 +300,7 @@ class FluidSynthPCM:
             self._dll_directory_handle = None
 
     def all_notes_off_on(self, synth: Any) -> None:
-        for channel in sorted(set(CHANNEL_FOR_INSTRUMENT.values())):
+        for channel in range(16):
             synth.cc(channel, 123, 0)
 
     def _require_synth(self) -> Any:

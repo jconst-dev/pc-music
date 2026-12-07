@@ -113,6 +113,35 @@
             <div class="stats-list" id="mapping-rejections"></div>
         </section>
 
+        <section class="card advanced-card" id="orchestration-panel" hidden>
+            <div class="card-header">
+                <h2>ORQUESTRAÇÃO INSTRUMENTAL</h2>
+                <span class="badge" id="orchestration-mode">desativada</span>
+            </div>
+            <p class="advanced-note">Formação procedural por frase. Programas catalogados não garantem presets no SoundFont; o estado efetivo só aparece após consulta do FluidSynth.</p>
+            <div class="diagnostic-roles" id="orchestration-role-controls"></div>
+            <div class="diagnostic-actions">
+                <button type="button" id="orchestration-solo-clear">Remover solo</button>
+                <label class="diagnostic-field">Papel para mixagem
+                    <select id="orchestration-mix-role">
+                        <option value="lead">Lead</option><option value="keys">Keys</option>
+                        <option value="bass">Bass</option><option value="pad">Pad</option>
+                        <option value="drums">Drums</option>
+                    </select>
+                </label>
+                <label class="diagnostic-field">Volume MIDI
+                    <input type="range" id="orchestration-volume" min="0" max="127" value="100">
+                </label>
+                <label class="diagnostic-field">Pan MIDI
+                    <input type="range" id="orchestration-pan" min="0" max="127" value="64">
+                </label>
+                <button type="button" id="orchestration-mix-apply">Aplicar mixagem</button>
+            </div>
+            <div class="stats-list" id="orchestration-summary"></div>
+            <div class="stats-list" id="orchestration-instruments"></div>
+            <p class="advanced-note" id="orchestration-feedback" aria-live="polite"></p>
+        </section>
+
         <section class="card advanced-card" id="audio-diagnostics" hidden>
             <div class="card-header">
                 <h2>DIAGNÓSTICO DE ÁUDIO</h2>

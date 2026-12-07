@@ -51,6 +51,17 @@ def test_synthesis_command_contract_validates_midi_and_monotonic_timestamps() ->
         AudioSynthCommand("shutdown", 1.0, float("nan"))
 
 
+def test_synthesis_command_contract_accepts_and_validates_channel_controls() -> None:
+    command = AudioSynthCommand(
+        "channel_controls", 1.0, 1.0, channel=12, value=90, pan=32, expression=100
+    )
+    assert (command.value, command.pan, command.expression) == (90, 32, 100)
+    with pytest.raises(ValueError, match="pan"):
+        AudioSynthCommand(
+            "channel_controls", 1.0, 1.0, channel=12, value=90, pan=128, expression=100
+        )
+
+
 def test_bounded_pcm_buffer_drops_oldest_and_counts_overrun() -> None:
     buffer = BoundedPCMBuffer(capacity_blocks=1)
     first = make_block(1)

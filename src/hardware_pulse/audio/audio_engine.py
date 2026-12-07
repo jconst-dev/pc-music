@@ -92,6 +92,7 @@ class AudioEngine:
             effects_enabled=self.config.audio_effects_enabled,
         )
         self._active_notes: set[tuple[int, int]] = set()
+        self._channel_mutes: set[int] = set()
         self._command_queue_overflows = 0
         self._frames_produced = 0
         self._clipped_samples = 0
@@ -114,7 +115,14 @@ class AudioEngine:
         self._post_dsp_peak = 0.0
         self._initial_prebuffer_blocks = 0
         self._program_info: dict[str, dict[str, Any]] = {}
+        self._program_by_channel: dict[int, tuple[int, int]] = {}
+        self._program_fallback_by_channel: dict[int, tuple[tuple[int, int], tuple[int, int]]] = {}
+        self._requested_program_by_channel: dict[int, tuple[int, int]] = {}
+        self._requested_controls_by_channel: dict[int, tuple[int, int, int]] = {}
+        self._channel_controls_cache: dict[int, tuple[int, int, int]] = {}
+        self._program_change_blocked = 0
         self._midi_event_observer: Any | None = None
+        self._orchestration_program_observer: Any | None = None
         self._buffer_space_event = threading.Event()
         self._buffer_space_event.set()
         self._reported_latency_seconds: float | None = None
@@ -162,6 +170,16 @@ class AudioEngine:
         self._commands = queue.Queue(maxsize=4096)
         get_programs = getattr(self._native_synth, "get_channel_programs", None)
         self._program_info = get_programs() if callable(get_programs) else {}
+        self._program_by_channel = {
+            details["channel"]: (
+                details["requested_program_index_0_based"],
+                details.get("requested_bank") or 0,
+            )
+            for details in self._program_info.values()
+            if details.get("requested_program_index_0_based") is not None
+            and isinstance(details.get("channel"), int)
+        }
+        self._requested_program_by_channel = dict(self._program_by_channel)
 
         sounddevice = load_sounddevice()
         device_info, device_name, device_index = validate_output_device(
@@ -255,22 +273,73 @@ class AudioEngine:
     def play_musical_event_at(self, event: Any, deadline: float, dispatched_at: float) -> None:
         """Queue one scheduler event with its identity for frame-correlated diagnostics."""
         self._validate_dispatch_times(deadline, dispatched_at)
-        channel = self._channel_for(event.instrument)
+        channel = getattr(event, "channel", None)
+        if channel is None:
+            channel = self._channel_for(event.instrument)
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError("O evento contém canal MIDI inválido.")
         self._validate_midi_value("pitch", event.pitch, allow_zero=True)
         self._validate_midi_value("velocity", event.velocity, allow_zero=False)
+        if getattr(event, "program_index_0_based", None) is not None:
+            self._submit_or_compat(
+                (
+                    "program_select",
+                    channel,
+                    event.program_index_0_based,
+                    getattr(event, "midi_bank", 0),
+                    event.instrument,
+                ),
+                deadline=deadline,
+            )
+        if getattr(event, "instrument", None) != getattr(event, "role", None):
+            self._submit_or_compat(
+                (
+                    "channel_controls",
+                    channel,
+                    event.channel_volume,
+                    event.channel_pan,
+                    event.channel_expression,
+                ),
+                deadline=deadline,
+            )
         self._submit_or_compat(
-            ("on", channel, event.pitch, event.velocity, event.event_id), deadline=deadline
+            (
+                "on",
+                channel,
+                event.pitch,
+                event.velocity,
+                event.event_id,
+                getattr(event, "program_index_0_based", None),
+                getattr(event, "midi_bank", 0),
+                event.instrument,
+            ),
+            deadline=deadline,
         )
 
     def stop_musical_event_at(self, event: Any, deadline: float, dispatched_at: float) -> None:
         """Queue one event's note-off with the same identity used by its note-on."""
         self._validate_dispatch_times(deadline, dispatched_at)
-        channel = self._channel_for(event.instrument)
+        channel = getattr(event, "channel", None)
+        if channel is None:
+            channel = self._channel_for(event.instrument)
         self._validate_midi_value("pitch", event.pitch, allow_zero=True)
         self._submit_or_compat(("off", channel, event.pitch, event.event_id), deadline=deadline)
 
     def set_midi_event_observer(self, observer: Any | None) -> None:
         self._midi_event_observer = observer
+
+    def set_orchestration_program_observer(self, observer: Any | None) -> None:
+        self._orchestration_program_observer = observer
+        if observer is None:
+            return
+        with self._state_lock:
+            initial = tuple(
+                (details.get("channel"), details.copy())
+                for details in self._program_info.values()
+                if isinstance(details.get("channel"), int)
+            )
+        for channel, details in initial:
+            observer(channel, details)
 
     def set_diagnostic_program(
         self, instrument: str, program: int, bank: int = 0, *, timeout: float = 3.0
@@ -398,7 +467,32 @@ class AudioEngine:
         channel = self._channel_for(instrument)
         if not isinstance(muted, bool):
             raise ValueError("muted precisa ser booleano.")
+        self._submit_or_compat(("channel_mute", channel, muted, instrument))
+
+    def set_channel_muted(self, channel: int, muted: bool) -> None:
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError("channel deve estar entre 0 e 15.")
+        if not isinstance(muted, bool):
+            raise ValueError("muted precisa ser booleano.")
         self._submit_or_compat(("channel_mute", channel, muted))
+
+    def set_channel_controls(
+        self, channel: int, volume: int, pan: int, expression: int = 100
+    ) -> None:
+        for name, value in (
+            ("channel", channel),
+            ("volume", volume),
+            ("pan", pan),
+            ("expression", expression),
+        ):
+            minimum, maximum = (0, 15) if name == "channel" else (0, 127)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not minimum <= value <= maximum
+            ):
+                raise ValueError(f"{name} fora do intervalo permitido.")
+        self._submit_or_compat(("channel_controls", channel, volume, pan, expression))
 
     def set_effect_selection(self, effects: tuple[str, ...] | list[str]) -> None:
         """Select an explicit diagnostic DSP chain; an empty sequence means dry bypass."""
@@ -425,9 +519,7 @@ class AudioEngine:
             (0, 0, False) if self._callback is None else self._callback.anomaly_counts()
         )
         with self._state_lock:
-            program_info = {
-                name: details.copy() for name, details in self._program_info.items()
-            }
+            program_info = {name: details.copy() for name, details in self._program_info.items()}
         return {
             "enabled": self.config.audio_diagnostics_enabled,
             "master_volume": controls.master_volume,
@@ -439,6 +531,16 @@ class AudioEngine:
                     "suppressed_note_ons": self._suppressed_note_ons_by_instrument[instrument],
                 }
                 for instrument, channel in self.instruments.items()
+            },
+            "orchestration_channels": {
+                "programs": {
+                    name: details.copy()
+                    for name, details in program_info.items()
+                    if name not in self.instruments
+                },
+                "active_note_count": len(self._active_notes),
+                "muted_channels": sorted(self._channel_mutes),
+                "program_change_blocked_by_active_notes": self._program_change_blocked,
             },
             "effects": {
                 "available": list(EFFECT_NAMES),
@@ -729,15 +831,32 @@ class AudioEngine:
         if getattr(self, "_shutdown", False):
             raise AudioInitializationError("O backend de áudio já foi encerrado.")
         commands = getattr(self, "_commands", None)
+        kind, *arguments = command
         if commands is None:
-            # Retain the pre-existing low-level contract for isolated adapter tests/callers.
+            # Preserve the legacy synchronous adapter used by callers that construct
+            # an engine without starting the PCM worker.
             self._apply_compat_command(command)
             return
+        if kind == "program_select":
+            channel, program, bank, *_ = arguments
+            requested = (program, bank)
+            with self._state_lock:
+                if self._requested_program_by_channel.get(channel) == requested:
+                    return
+        elif kind == "channel_controls":
+            channel, volume, pan, expression = arguments
+            controls = (volume, pan, expression)
+            with self._state_lock:
+                if self._requested_controls_by_channel.get(channel) == controls:
+                    return
         now = time.monotonic()
         command_deadline = now if deadline is None else deadline
-        kind, *arguments = command
         if kind == "on":
             channel, pitch, velocity, *trace = arguments
+            event_id = trace[0] if trace else None
+            expected_program = trace[1] if len(trace) > 1 else None
+            expected_bank = trace[2] if len(trace) > 2 else None
+            instrument_id = trace[3] if len(trace) > 3 else None
             synth_command = AudioSynthCommand(
                 "note_on",
                 now,
@@ -745,7 +864,10 @@ class AudioEngine:
                 channel=channel,
                 pitch=pitch,
                 velocity=velocity,
-                event_id=trace[0] if trace else None,
+                event_id=event_id,
+                program=expected_program,
+                bank=expected_bank,
+                instrument_id=instrument_id,
             )
         elif kind == "off":
             channel, pitch, *trace = arguments
@@ -768,12 +890,28 @@ class AudioEngine:
                 value=value,
             )
         elif kind == "channel_mute":
-            channel, muted = arguments
+            channel, muted, *instrument_names = arguments
             synth_command = AudioSynthCommand(
-                "channel_mute", now, command_deadline, channel=channel, value=int(muted)
+                "channel_mute",
+                now,
+                command_deadline,
+                channel=channel,
+                value=int(muted),
+                instrument_id=instrument_names[0] if instrument_names else None,
+            )
+        elif kind == "channel_controls":
+            channel, volume, pan, expression = arguments
+            synth_command = AudioSynthCommand(
+                "channel_controls",
+                now,
+                command_deadline,
+                channel=channel,
+                value=volume,
+                pan=pan,
+                expression=expression,
             )
         elif kind == "program_select":
-            channel, program, bank = arguments
+            channel, program, bank, *instrument_ids = arguments
             synth_command = AudioSynthCommand(
                 "program_select",
                 now,
@@ -781,6 +919,7 @@ class AudioEngine:
                 channel=channel,
                 program=program,
                 bank=bank,
+                instrument_id=instrument_ids[0] if instrument_ids else None,
             )
         elif kind == "all_off":
             synth_command = AudioSynthCommand("all_notes_off", now, command_deadline)
@@ -788,6 +927,12 @@ class AudioEngine:
             raise ValueError(f"Comando de áudio desconhecido: {kind}")
         try:
             commands.put_nowait(synth_command)
+            with self._state_lock:
+                if kind == "program_select":
+                    self._requested_program_by_channel[channel] = requested
+                    self._requested_controls_by_channel.pop(channel, None)
+                elif kind == "channel_controls":
+                    self._requested_controls_by_channel[channel] = controls
             self._command_queue_high_water = max(self._command_queue_high_water, commands.qsize())
             self._buffer_space_event.set()
         except queue.Full as exc:
@@ -802,7 +947,7 @@ class AudioEngine:
             raise AudioInitializationError("O backend FluidSynth não está inicializado.")
         kind, *arguments = command
         if kind == "on":
-            self.fs.noteon(*arguments)
+            self.fs.noteon(*arguments[:3])
         elif kind == "off":
             self.fs.noteoff(*arguments)
         elif kind == "cc":
@@ -811,18 +956,38 @@ class AudioEngine:
             for channel in sorted(set(self.instruments.values())):
                 self.fs.cc(channel, 123, 0)
         elif kind == "channel_mute":
-            channel, muted = arguments
+            channel, muted, *instrument_names = arguments
             if muted:
                 for active_channel, pitch in tuple(self._active_notes):
                     if active_channel == channel:
                         self.fs.noteoff(channel, pitch)
                         self._active_notes.discard((active_channel, pitch))
+                self._channel_mutes.add(channel)
+            else:
+                self._channel_mutes.discard(channel)
+            if instrument_names and instrument_names[0] in self._role_mutes:
+                self._role_mutes[instrument_names[0]] = muted
+        elif kind == "channel_controls":
+            channel, volume, pan, expression = arguments
+            if self._native_synth is not None:
+                self._native_synth.control_change(channel, 7, volume)
+                self._native_synth.control_change(channel, 10, pan)
+                self._native_synth.control_change(channel, 11, expression)
+            else:
+                self.fs.cc(channel, 7, volume)
+                self.fs.cc(channel, 10, pan)
+                self.fs.cc(channel, 11, expression)
         elif kind == "program_select":
             if self._native_synth is None:
                 raise AudioInitializationError("A seleção de programa exige o wrapper FluidSynth.")
-            channel, program, bank = arguments
-            instrument = self._instrument_for_channel(channel)
-            details = self._native_synth.select_program(instrument, program, bank)
+            channel, program, bank, *instrument_ids = arguments
+            instrument = (
+                instrument_ids[0] if instrument_ids else self._instrument_for_channel(channel)
+            )
+            details = self._native_synth.select_channel_program(
+                channel, program, bank, instrument_id=instrument
+            )
+            self._program_by_channel[channel] = (program, bank)
             self._program_info[instrument] = details
 
     def _produce(self) -> None:
@@ -912,10 +1077,30 @@ class AudioEngine:
             self._command_queue_wait_ms.append(max(0.0, time.monotonic() - submitted_at) * 1000)
             if kind == "note_on":
                 channel, pitch, velocity = command.channel, command.pitch, command.velocity
-                instrument = self._instrument_for_channel(channel)
-                if self._role_mutes.get(instrument, False):
+                try:
+                    legacy_role = self._instrument_for_channel(channel)
+                except ValueError:
+                    legacy_role = f"channel:{channel}"
+                instrument = command.instrument_id or legacy_role
+                expected = None if command.program is None else (command.program, command.bank)
+                selected = getattr(self, "_program_by_channel", {}).get(channel)
+                fallback = getattr(self, "_program_fallback_by_channel", {}).get(channel)
+                expected_matches = (
+                    expected is None
+                    or selected == expected
+                    or (
+                        fallback is not None and fallback[0] == expected and fallback[1] == selected
+                    )
+                )
+                if (
+                    self._role_mutes.get(legacy_role, False)
+                    or channel in getattr(self, "_channel_mutes", set())
+                    or not expected_matches
+                ):
                     self._suppressed_note_ons += 1
-                    self._suppressed_note_ons_by_instrument[instrument] += 1
+                    self._suppressed_note_ons_by_instrument[instrument] = (
+                        self._suppressed_note_ons_by_instrument.get(instrument, 0) + 1
+                    )
                     self._notify_midi_event(
                         "note_on",
                         command,
@@ -951,18 +1136,116 @@ class AudioEngine:
                         if active_channel == channel:
                             synth.note_off(channel, pitch)
                             self._active_notes.discard((active_channel, pitch))
-                self._role_mutes[self._instrument_for_channel(channel)] = muted
+                    self._channel_mutes.add(channel)
+                else:
+                    self._channel_mutes.discard(channel)
+                if command.instrument_id in self._role_mutes:
+                    self._role_mutes[command.instrument_id] = muted
+            elif kind == "channel_controls":
+                controls = (command.value, command.pan, command.expression)
+                cache = getattr(self, "_channel_controls_cache", {})
+                if cache.get(command.channel) != controls:
+                    synth.control_change(command.channel, 7, command.value)
+                    synth.control_change(command.channel, 10, command.pan)
+                    synth.control_change(command.channel, 11, command.expression)
+                    cache[command.channel] = controls
+                    self._channel_controls_cache = cache
             elif kind == "program_select":
                 channel = command.channel
-                instrument = self._instrument_for_channel(channel)
-                for active_channel, pitch in tuple(self._active_notes):
-                    if active_channel == channel:
-                        synth.note_off(channel, pitch)
-                        self._active_notes.discard((active_channel, pitch))
+                instrument = command.instrument_id or f"channel:{channel}"
+                program_cache = getattr(self, "_program_by_channel", {})
+                requested = (command.program, command.bank)
+                if program_cache.get(channel) == requested:
+                    continue
+                if any(active_channel == channel for active_channel, _ in self._active_notes):
+                    self._program_change_blocked += 1
+                    continue
+                synth.control_change(channel, 64, 0)
                 synth.control_change(channel, 123, 0)
-                details = synth.select_program(instrument, command.program, command.bank)
+                synth.control_change(channel, 121, 0)
+                synth.control_change(channel, 7, 100)
+                synth.control_change(channel, 10, 64)
+                synth.control_change(channel, 11, 100)
+                selector = getattr(synth, "select_channel_program", None)
+                try:
+                    if callable(selector):
+                        details = selector(
+                            channel, command.program, command.bank, instrument_id=instrument
+                        )
+                    else:
+                        details = synth.select_program(instrument, command.program, command.bank)
+                    if (
+                        details.get("verified")
+                        and details.get("program_index_0_based") != command.program
+                    ):
+                        raise AudioInitializationError(
+                            "FluidSynth carregou outro programa do solicitado."
+                        )
+                    program_cache[channel] = requested
+                    self._program_fallback_by_channel.pop(channel, None)
+                except Exception as exc:
+                    if not instrument.startswith("gm:") or command.program == 0:
+                        details = {
+                            "channel": channel,
+                            "available": False,
+                            "verified": False,
+                            "requested_program_index_0_based": command.program,
+                            "requested_gm_program_1_based": command.program + 1,
+                            "requested_bank": command.bank,
+                            "requested_soundfont_id": getattr(synth, "_soundfont_id", None),
+                            "program_index_0_based": None,
+                            "gm_program": None,
+                            "gm_name": None,
+                            "bank": None,
+                            "soundfont_id": None,
+                            "soundfont_preset": None,
+                            "selection_status": "unavailable_no_fallback",
+                            "selection_error": f"{type(exc).__name__}: {exc}",
+                        }
+                        program_cache.pop(channel, None)
+                        self._program_fallback_by_channel.pop(channel, None)
+                    else:
+                        try:
+                            if callable(selector):
+                                details = selector(channel, 0, 0, instrument_id=instrument)
+                            else:
+                                details = synth.select_program(instrument, 0, 0)
+                            details.update(
+                                requested_program_index_0_based=command.program,
+                                requested_gm_program_1_based=command.program + 1,
+                                requested_bank=command.bank,
+                                fallback_program_index_0_based=0,
+                                fallback_program_number_1_based=1,
+                                fallback_reason=f"{type(exc).__name__}: {exc}",
+                                selection_status="explicit_acoustic_grand_piano_fallback",
+                            )
+                            program_cache[channel] = (0, 0)
+                            self._program_fallback_by_channel[channel] = (requested, (0, 0))
+                        except Exception as fallback_exc:
+                            details = {
+                                "channel": channel,
+                                "available": False,
+                                "verified": False,
+                                "requested_program_index_0_based": command.program,
+                                "requested_gm_program_1_based": command.program + 1,
+                                "requested_bank": command.bank,
+                                "program_index_0_based": None,
+                                "gm_program": None,
+                                "soundfont_id": None,
+                                "soundfont_preset": None,
+                                "selection_status": "unavailable_fallback_failed",
+                                "selection_error": f"{type(fallback_exc).__name__}: {fallback_exc}",
+                                "fallback_reason": f"{type(exc).__name__}: {exc}",
+                            }
+                            program_cache.pop(channel, None)
+                            self._program_fallback_by_channel.pop(channel, None)
+                self._program_by_channel = program_cache
+                self._channel_controls_cache[channel] = (100, 64, 100)
                 with self._state_lock:
                     self._program_info[instrument] = details
+                observer = getattr(self, "_orchestration_program_observer", None)
+                if callable(observer):
+                    observer(channel, details)
             elif kind == "all_notes_off":
                 synth.all_notes_off()
                 self._active_notes.clear()
