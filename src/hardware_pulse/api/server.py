@@ -107,6 +107,9 @@ def create_app(
                 genre_snapshot = getattr(type(active_composer), "get_genre_snapshot", None)
                 if callable(genre_snapshot):
                     result["genre"] = active_composer.get_genre_snapshot()
+                longform_snapshot = getattr(type(active_composer), "get_longform_snapshot", None)
+                if callable(longform_snapshot):
+                    result["longform"] = active_composer.get_longform_snapshot()
                 get_composition_snapshot = getattr(active_composer, "get_state_snapshot", None)
                 if get_composition_snapshot is None:
                     raise TypeError("O compositor não oferece snapshot coerente do estado.")
@@ -197,6 +200,24 @@ def create_app(
                 return composer.set_genre_mode(mode, genre=genre, allowed=tuple(allowed))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if settings.longform.enabled:
+
+        def require_longform_composer() -> Any:
+            composer = app.state.composer
+            if not callable(getattr(type(composer), "get_longform_snapshot", None)):
+                raise HTTPException(status_code=409, detail="Composição de longo prazo inativa.")
+            return composer
+
+        @app.get("/api/longform")
+        async def get_longform_state(request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            return require_longform_composer().get_longform_snapshot()
+
+        @app.post("/api/longform/new-composition")
+        async def request_new_composition(request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            return require_longform_composer().request_new_composition()
 
     if settings.orchestration.enabled:
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from hardware_pulse.music.genres.articulation import (
     PIZZICATO_PROGRAM,
@@ -16,6 +16,7 @@ from hardware_pulse.music.genres.articulation import (
     realize,
     split_adjustments,
 )
+from hardware_pulse.music.genres.directive import PhraseDirective
 from hardware_pulse.music.genres.formation import FormationDecision, decide_formation
 from hardware_pulse.music.genres.harmony import (
     HarmonySlot,
@@ -32,10 +33,12 @@ from hardware_pulse.music.genres.lines import (
     compose_counter,
     compose_drums,
     compose_harmony,
+    compose_imitation,
     compose_melody,
     compose_pad,
     compose_reinforcement,
     compose_timpani,
+    place_theme,
 )
 from hardware_pulse.music.genres.profiles import GenreProfile
 from hardware_pulse.music.genres.timing import Meter
@@ -80,6 +83,8 @@ class GenrePhrase:
     candidates: int
     operations: int
     timings: dict[str, float] = field(default_factory=dict)
+    tempo_curve: tuple[int, ...] = ()
+    directive_labels: tuple[str, ...] = ()
 
     @property
     def total_ticks(self) -> int:
@@ -105,11 +110,20 @@ def plan_genre_phrase(
     previous_bass_pitch: int | None = None,
     previous_role_count: int | None = None,
     maximum_polyphony: int = 32,
+    directive: PhraseDirective | None = None,
 ) -> GenrePhrase:
     timings: dict[str, float] = {}
     started = time.perf_counter()
+    plan = directive or PhraseDirective()
     formation = decide_formation(
-        genre, dims, neutral=neutral, previous_count=previous_role_count, rng=rng
+        genre,
+        dims,
+        neutral=neutral,
+        previous_count=previous_role_count,
+        rng=rng,
+        bounds=plan.formation_bounds,
+        allow_solo=plan.allow_solo,
+        preferred_roles=plan.preferred_roles,
     )
     active = set(formation.active_roles)
     complexity = dims.get("harmonic_complexity", 0.5)
@@ -125,10 +139,14 @@ def plan_genre_phrase(
         previous_degrees=previous_degrees,
         phrase_role=phrase_role,
         rng=rng,
+        cadence=plan.cadence,
+        start_degree=plan.start_degree,
     )
     bass_spec = genre.role("bass")
-    pedal = None
-    if (
+    pedal = plan.pedal_pc
+    if pedal is not None:
+        slots = apply_pedal(key, slots, pedal)
+    elif (
         bass_spec is not None
         and bass_spec.strategy != "walking"
         and rng.random() < genre.harmony.pedal_probability * (0.5 + dims.get("stability", 0.5))
@@ -142,7 +160,7 @@ def plan_genre_phrase(
     syncopation = dims.get("syncopation", 0.5)
     if genre.rhythm.polyrhythms and rng.random() < 0.3 + 0.5 * max(syncopation, complexity):
         polyrhythm = rng.choice(genre.rhythm.polyrhythms)
-    frame = PhraseFrame(genre, key, meter, measures, slots, dict(dims), rng, True, polyrhythm)
+    frame = PhraseFrame(genre, key, meter, measures, slots, dict(dims), rng, plan.swing, polyrhythm)
 
     mark = time.perf_counter()
     notes: list[LineNote] = []
@@ -159,8 +177,9 @@ def plan_genre_phrase(
     motif = previous_motif
     melody_info: dict[str, object] = {}
     if melody_spec is not None and "melody" in active:
+        melody_themes = tuple(p for p in plan.themes if p.bar < measures)
         melody, motif, melody_info = compose_melody(
-            frame, melody_spec, previous_melody_pitch, previous_motif
+            frame, melody_spec, previous_melody_pitch, previous_motif, themes=melody_themes
         )
         melody = choose_expressive_articulations(frame, melody, melody_spec.articulations)
     timings["melody_seconds"] = time.perf_counter() - mark
@@ -191,7 +210,25 @@ def plan_genre_phrase(
                 last_bass = bass_notes[-1].pitch
             notes.extend(bass_notes)
         elif spec.role == "counter":
-            notes.extend(compose_counter(frame, spec, melody))
+            if plan.counter_mode == "imitation" and melody:
+                notes.extend(
+                    compose_imitation(
+                        frame,
+                        spec,
+                        melody,
+                        delay_bars=plan.imitation_delay_bars,
+                        interval=plan.imitation_interval,
+                    )
+                )
+            elif plan.counter_mode == "thematic" and len(plan.themes) > 1:
+                counter = compose_counter(frame, spec, melody)
+                secondary = plan.themes[1]
+                counter, _ = place_theme(
+                    frame, counter, secondary, spec.register, None, role="counter"
+                )
+                notes.extend(counter)
+            else:
+                notes.extend(compose_counter(frame, spec, melody))
         elif spec.role == "arpeggio":
             notes.extend(compose_arpeggio(frame, spec))
         elif spec.role == "reinforcement":
@@ -201,7 +238,7 @@ def plan_genre_phrase(
     timings["orchestration_seconds"] = time.perf_counter() - mark
 
     mark = time.perf_counter()
-    phrase_programs = dict(programs)
+    phrase_programs = {**programs, **plan.program_overrides}
     harmony_spec = genre.role("harmony")
     if (
         harmony_spec is not None
@@ -226,6 +263,7 @@ def plan_genre_phrase(
         role_voice_limits=ROLE_VOICE_LIMITS,
         role_priority={name: spec.priority for name, spec in roles.items()},
     )
+    final = _shape_dynamics(final, frame.total_ticks, plan)
     discards, adjustments = split_adjustments(limit_counts)
     timings["articulation_seconds"] = time.perf_counter() - mark
     timings["total_seconds"] = time.perf_counter() - started
@@ -245,6 +283,8 @@ def plan_genre_phrase(
         notes=tuple(final),
         formation=formation,
         programs={role: phrase_programs[role] for role in active if role in phrase_programs},
+        tempo_curve=plan.tempo_curve,
+        directive_labels=plan.labels,
         motif=motif,
         last_melody_pitch=melody_final[-1].pitch if melody_final else previous_melody_pitch,
         last_bass_pitch=last_bass,
@@ -256,8 +296,34 @@ def plan_genre_phrase(
         adjustments=adjustments,
         line_stats=dict(frame.stats),
         polyrhythm=polyrhythm,
-        swing=str(genre.rhythm.swing) if meter.subdivision == "binary" else "1/2",
+        swing=str(genre.rhythm.swing) if meter.subdivision == "binary" and plan.swing else "1/2",
         candidates=candidates,
         operations=candidates + len(notes),
         timings=timings,
     )
+
+
+def _shape_dynamics(
+    notes: list[RenderedNote], total_ticks: int, plan: PhraseDirective
+) -> list[RenderedNote]:
+    """Apply a structural velocity/expression curve (crescendo, decrescendo).
+
+    Velocity (attack strength) and CC11 expression (sustained level) are shaped
+    separately; channel volume (CC7) stays the fixed role mix. Values are
+    clamped to MIDI limits so a curve can never exceed the audio safety range.
+    """
+    start, end = plan.velocity_curve
+    expression = plan.expression_curve
+    if start == end == 1.0 and expression is None:
+        return notes
+    shaped = []
+    for note in notes:
+        position = min(1.0, max(0.0, note.tick / max(1, total_ticks)))
+        scale = start + (end - start) * position
+        velocity = max(1, min(127, round(note.velocity * scale)))
+        level = note.expression
+        if expression is not None:
+            level = round(expression[0] + (expression[1] - expression[0]) * position)
+            level = max(20, min(127, level))
+        shaped.append(replace(note, velocity=velocity, expression=level))
+    return shaped

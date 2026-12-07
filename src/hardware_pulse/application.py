@@ -432,7 +432,13 @@ def main(config: AppConfig | None = None) -> None:
     runtime: ApplicationRuntime | None = None
 
     try:
-        if settings.composition.mode == "autonomous" and settings.genres.enabled:
+        if settings.composition.mode == "autonomous" and settings.longform.enabled:
+            from hardware_pulse.music.longform.engine import LongFormComposerEngine
+
+            composer = LongFormComposerEngine(
+                settings.music, settings.composition, settings.genres, settings.longform
+            )
+        elif settings.composition.mode == "autonomous" and settings.genres.enabled:
             from hardware_pulse.music.genres.engine import GenreComposerEngine
 
             composer = GenreComposerEngine(settings.music, settings.composition, settings.genres)

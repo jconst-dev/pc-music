@@ -966,3 +966,162 @@ por gênero. Áudio nativo, presets e escuta: não validados (F14).
 | Humanização determinística limitada | atendido |
 | Telemetria real/fallback, compatibilidade, diagnósticos preservados | atendido |
 | Validação nativa/auditiva | não realizada (F14) |
+
+## Fase 11 — composição de longo prazo
+
+**Escopo:** validação headless em WSL2, com o sink silencioso da F9. Não houve
+síntese, dispositivo de áudio, Windows nativo nem escuta humana. **Nada abaixo
+comprova qualidade sonora.** As comparações com a F10 não são A/B: carga,
+gêneros e configuração diferem.
+
+### Verificações
+
+| Verificação | Resultado |
+|---|---|
+| `pytest` | 635 passed (551 da F10 + 84 novos em `tests/test_longform.py`), 0 skip |
+| `ruff check` (src, tests, tools) | sem erros |
+| `ruff format` | aplicado só aos arquivos alterados |
+| `compileall` | OK |
+| `git diff --check` | OK |
+| `node --check` do `script.js` (Node do Playwright) | OK; só sintaxe, sem teste de interação |
+| `uv sync --locked`, `uv lock --check` | não executados: `uv` ausente no PATH; nenhuma dependência nova e `uv.lock` intocado |
+
+### Avaliação objetiva controlada
+
+Comando: `tools/phase11_benchmark.py evaluate --seeds 4 --phrases 48 --minutes 3`.
+
+**Condições:** 8 gêneros × 4 seeds = 32 execuções de 48 frases. As seeds pares
+rodaram sem telemetria (fallback neutro explícito) e as ímpares com uma fixture
+rotulada calma/agitada. A última seed de cada gênero recebeu uma troca manual de
+gênero no meio da execução.
+
+**Resultados:**
+- 119 composições iniciadas e 91 concluídas.
+- Formas usadas: arc 26, progressive 16, cyclic 15, ternary 14, free 13, rondo
+  11, variations 10, ternary_expanded 8, binary 6.
+- Seções produzidas: exposição 109, contraste 82, variação 61, reexposição 56,
+  desenvolvimento 42, introdução 40, resolução 39, clímax 32, coda 23,
+  transição 8.
+- Houve modulação ou mudança de modo nas 32 execuções, e mudança de compasso em
+  22.
+- Similaridade do retorno temático (célula realizada contra o tema): mediana das
+  medianas por execução 0,986. O tema é escrito literalmente e depois ajustado à
+  escala; esse valor mede identidade, não qualidade.
+- Melodia: no máximo 28,7% das notas em qualquer execução (na F9 eram 97,34%).
+- 0 falhas.
+- Tempos do planejamento:
+
+  | Etapa | p95 máximo entre execuções | Máximo |
+  |---|---|---|
+  | Frase completa | 24,0 ms | 39,2 ms |
+  | Diretor por frase | 6,1 ms | 11,9 ms |
+  | Planejamento estrutural (por composição) | — | 11,8 ms |
+  | Seção | 0,65 ms | 1,7 ms |
+  | Desenvolvimento temático | 0,19 ms | 1,5 ms |
+
+  O checkpoint (cópia do diretor) custou p50 1,37 ms e p95 2,09 ms em 60 frases
+  orchestral.
+
+### Sessão integrada de 60 min, telemetria real, modo automático
+
+Seed 0, 6 minutos-alvo por composição, checkpoints JSONL a cada 10 s.
+
+| Métrica | Resultado |
+|---|---|
+| Duração | 3.604,9 s (alvo atingido), 360 checkpoints |
+| Falhas / lacunas / falhas do sequenciador | 0 / 0 / nenhuma |
+| Note-ons / note-offs | 8.087 / 8.087; 0 notas ativas após parar |
+| Note-ons atrasados descartados | **3** |
+| Atraso de despacho | p95 2,72 ms, **máximo 160,2 ms** |
+| CPU (um núcleo) | média 11,6%, p95 17,1%, máximo 19,5% |
+| RSS | máximo 49,5 MB; cresceu 17,4 MB no total e 0,25 MB na segunda metade |
+| Eventos pendentes no motor | p50 38, p95 85, máximo 158 |
+| Planejamento por frase | p50 7,1 ms, p95 16,7 ms, p99 27,6 ms, máximo 39,2 ms |
+| Diretor | p95 3,7 ms, máximo 11,4 ms |
+| Planejamento estrutural | p95 10,5 ms (17 amostras) |
+| Composições | 17 iniciadas, 16 concluídas, todas sem reiniciar a aplicação |
+| Gêneros | lofi → ambient (1 troca automática); depois ambient |
+| Seções concluídas | 87 |
+| Modulações | 16 estruturais (pivô) e 27 mudanças de modo; 43 confirmadas |
+| Mudanças de compasso | 14 |
+| Mudanças de andamento | 83 |
+| Retornos temáticos | 67 de 67 reconhecíveis (≥ 0,7) |
+| Transformações | combinação 16, variação melódica 14, aumentação 7, inversão 7, ornamentação 7, deslocamento 7, diminuição 6, extensão 5, variação rítmica 5, fragmentação 3, retrogradação 2 |
+| Participação das notas | pad 35,6%, melodia 25,0%, arpejo 14,4%, baixo 10,8%, harmonia 10,5%, bateria 3,5%, contracanto 0,16% |
+| Horizonte de telemetria | "local" em todos os 360 checkpoints: com o PC ocioso, nenhuma mudança persistente nem estrutural foi confirmada, e as adaptações estruturais não foram exercitadas com telemetria real |
+
+**Possível regressão.** Durante essa sessão eu rodei em paralelo a suíte de
+testes (com `nice`), o Ruff, compileall e uma busca de disco que interrompi.
+Para separar as causas, rodei a sessão de controle abaixo sem carga paralela, e
+ela não teve descartes. O p95 continua acima do da F10 (0,94 ms) e a causa não
+foi isolada; fica registrado como possível regressão.
+
+### Sessão de controle de 10 min, sem carga paralela, modo automático
+
+| Métrica | Resultado |
+|---|---|
+| Duração | 601 s |
+| Falhas / lacunas | 0 / 0 |
+| Note-ons / note-offs | 1.477 / 1.477 |
+| Note-ons atrasados descartados | 0 |
+| Atraso de despacho | p95 2,76 ms, máximo 12,4 ms |
+| CPU | média 8,9% |
+| RSS | máximo 48,5 MB |
+| Planejamento por frase | p95 9,7 ms |
+| Composições | 4 iniciadas, 3 concluídas |
+| Modulações confirmadas / mudanças de compasso | 8 / 4 |
+
+### Sessões curtas por gênero (90 s, modo manual, telemetria real, seed 2, 1 minuto-alvo)
+
+| Gênero | Note-ons = note-offs | Descartados | Atraso p95 / máx (ms) | CPU % | Plano p95 (ms) | Melodia | Composições iniciadas / concluídas |
+|---|---|---|---|---|---|---|---|
+| lofi | 545 | 0 | 0,57 / 9,4 | 8,7 | 14,7 | 17,4% | 1 / 1 |
+| jazz | 829 | 0 | 1,23 / 9,6 | 8,9 | 12,3 | 28,9% | 2 / 1 |
+| ambient | 185 | 0 | 0,72 / 5,3 | 8,6 | 6,7 | 29,9% | 1 / 1 |
+| rock | 1.962 | 0 | 0,67 / 13,1 | 9,4 | 17,2 | 12,6% | 2 / 1 |
+| metal | 1.628 | 0 | 1,05 / 15,8 | 9,2 | 23,2 | 19,8% | 1 / 1 |
+| electronic | 1.743 | 0 | 1,58 / 54,2 | 9,2 | 10,7 | 10,3% | 2 / 1 |
+| classical | 477 | 0 | 2,28 / 10,6 | 10,1 | 15,2 | 34,0% | 2 / 1 |
+| orchestral | 1.097 | 0 | 1,01 / 10,2 | 9,4 | 17,0 | 11,1% | 2 / 1 |
+
+Todas tiveram 0 falhas e 0 lacunas. As sessões são curtas, com uma única seed, e
+não validam qualidade auditiva.
+
+### Comparação histórica com a F10 (não é A/B)
+
+| Indicador | F10 (30 min) | F11 (60 min) | F11 controle (10 min) |
+|---|---|---|---|
+| CPU média | 9,3% | 11,6% | 8,9% |
+| RSS máximo | 49,7 MB | 49,5 MB | 48,5 MB |
+| Planejamento p95 | 8,1 ms | 16,7 ms (regressão) | 9,7 ms |
+| Scheduler p95 | 0,94 ms | 2,72 ms (regressão) | 2,76 ms (regressão) |
+| Scheduler máximo | 20,9 ms | 160,2 ms (com carga paralela) | 12,4 ms |
+| Note-ons descartados | 0 | 3 (com carga paralela) | 0 |
+
+### Critérios de aceite da F11 (estado honesto)
+
+- **Atendidos com evidência de teste e headless:**
+  - planejamento hierárquico, identidade, nove formas procedurais e seções com
+    objetivos;
+  - memória temática limitada;
+  - desenvolvimento e retorno temático medidos;
+  - modulação contextual com preparação, transição e confirmação;
+  - cadências estruturais;
+  - mudança métrica com pulso preservado;
+  - andamento por compasso;
+  - dinâmica com velocity e expressão separadas;
+  - formação por seção;
+  - transições de gênero com retração segura;
+  - ciclo de vida com novas composições sem reiniciar;
+  - limites de memória;
+  - compatibilidade e preservação de diagnósticos.
+- **Parciais:**
+  - contraponto: só imitação limitada, sem cânone ou fuga;
+  - rubato: só por compasso;
+  - reinterpretação harmônica: só por pivô;
+  - adaptação persistente e estrutural por telemetria: só em teste controlado,
+    porque não ocorreu com o PC ocioso.
+- **Não atendidos nesta fase:** validação auditiva e nativa, e validação com
+  `uv`.
+- **Regressões registradas:** planejamento por frase e atraso p95 do scheduler,
+  ambos com causa não isolada.

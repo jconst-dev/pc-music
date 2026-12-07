@@ -34,8 +34,15 @@ def decide_formation(
     neutral: bool,
     previous_count: int | None,
     rng: random.Random,
+    bounds: tuple[int, int] | None = None,
+    allow_solo: bool = True,
+    preferred_roles: tuple[str, ...] = (),
 ) -> FormationDecision:
     minimum, preferred, maximum = genre.formation
+    if bounds is not None:  # structural bounds from a long-form section
+        minimum = max(1, min(maximum, bounds[0]))
+        maximum = max(minimum, min(maximum, bounds[1]))
+        preferred = max(minimum, min(maximum, preferred))
     ordered = genre.ordered_roles()
     reasons: list[str] = []
     if neutral:
@@ -64,6 +71,7 @@ def decide_formation(
     solo = False
     if (
         not neutral
+        and allow_solo
         and genre.solo_break_probability > 0
         and dims.get("melodic_activity", 0.5) > 0.6
         and rng.random() < genre.solo_break_probability
@@ -75,6 +83,17 @@ def decide_formation(
         reasons.append("solo intencional rotulado (decisão do gênero, não falta de dados)")
     else:
         active = tuple(role.role for role in ordered[:target])
+        wanted = [name for name in preferred_roles if any(r.role == name for r in ordered)]
+        missing_roles = [name for name in wanted if name not in active]
+        if missing_roles and active:
+            # Rotate family emphasis: swap the last entries for requested roles.
+            keep = [name for name in active if name in wanted or name == "melody"]
+            rest = [name for name in active if name not in keep]
+            budget = len(active) - len(keep)
+            chosen = (missing_roles + rest)[:budget]
+            rank = {role.role: index for index, role in enumerate(ordered)}
+            active = tuple(sorted(set(keep) | set(chosen), key=lambda name: rank[name]))
+            reasons.append("ênfase instrumental da seção: " + ", ".join(missing_roles))
     return FormationDecision(
         active, minimum, preferred, maximum, target, sparse, solo, tuple(reasons)
     )

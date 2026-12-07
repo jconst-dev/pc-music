@@ -139,3 +139,15 @@ planeja frases inteiras numa thread própria e entrega eventos já posicionados 
 absolutos. O sequenciador de 16 passos passa a ser apenas grade de despacho (240
 ticks); compasso e frase vêm do `Meter`. Scheduler, worker de áudio, DSP, captura e
 diagnósticos não foram alterados. Detalhes em [musical-genres.md](musical-genres.md).
+
+## Fase 11 — composição de longo prazo (opt-in)
+
+`LongFormComposerEngine` (`music/longform/`) herda o `GenreComposerEngine` e
+substitui só o passo que planeja uma frase e a fonte de BPM. Ele não é um motor
+paralelo: o `LongFormDirector` toma as decisões estruturais (identidade, forma,
+seções, regiões tonais, compasso, andamento, dinâmica, formação, temas e
+transições) e as entrega por `PhraseDirective` ao `plan_genre_phrase` da F10, que
+continua responsável pelas decisões locais. O sequenciador, o scheduler, o worker
+de áudio e os diagnósticos não mudaram. A F9 continua exclusiva com F10/F11; a
+análise que justifica isso está em `docs/long-form-composition.md` §1. Módulos:
+`identity`, `forms`, `themes`, `tonal`, `tension`, `director` e `engine`.

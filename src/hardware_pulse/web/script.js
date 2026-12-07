@@ -121,6 +121,7 @@ function updateUI(data) {
     updateMusicalMapping(data.musical_mapping);
     updateOrchestration(data.orchestration);
     updateGenre(data.genre);
+    updateLongForm(data.longform);
     updateAudioDiagnostics(
         data.audio_diagnostics, data.musical_events, data.scheduler, data.sequencer,
     );
@@ -248,6 +249,62 @@ function updateGenre(genre) {
         `${role.role}${role.active ? '' : ' (inativo)'}`,
         `${role.function} · ${role.strategy} · canal ${role.channel_0_based + 1} · programa ${role.program_index_0_based ?? 'percussão GM'} (não verificado)`,
     ]));
+}
+
+let longFormControlsReady = false;
+
+function updateLongForm(longform) {
+    const panel = document.getElementById('longform-panel');
+    if (!panel) return;
+    panel.hidden = !longform;
+    if (!longform) return;
+    if (!longFormControlsReady) {
+        longFormControlsReady = true;
+        document.getElementById('longform-new-composition')?.addEventListener('click', sendNewComposition);
+    }
+    const identity = longform.identity || {};
+    const section = longform.section || {};
+    const progress = longform.progress || {};
+    const tension = longform.tension || {};
+    const modulation = longform.modulation;
+    const transition = longform.transition;
+    const compositions = longform.compositions || {};
+    const playing = longform.playing || {};
+    const decision = (longform.adaptive_decisions || []).slice(-1)[0];
+    const themes = (longform.themes?.entries || []).filter((entry) => entry.kind !== 'derived');
+    text('longform-state', `${longform.state}${longform.in_rest ? ' · pausa' : ''}`);
+    renderRows('longform-summary', [
+        ['Composição', `${identity.composition_id ?? 'n/d'} · seed ${identity.seed ?? 'n/d'} · ${identity.genre ?? ''} · forma ${identity.form ?? 'n/d'}`],
+        ['Seção atual', `${section.label ?? 'n/d'} · frase ${section.phrase ?? 0}/${section.phrases ?? 0} · tema ${section.theme ?? '-'}`],
+        ['Progresso estrutural', `${progress.phrases_done ?? 0}/${progress.phrases_total ?? 0} frases (${Math.round((progress.fraction ?? 0) * 100)}%) · seções ${progress.sections_done ?? 0}/${progress.sections_total ?? 0}`],
+        ['Tonalidade inicial / atual', `${identity.home_key ?? 'n/d'} / ${playing.key ?? identity.current_key ?? 'n/d'}`],
+        ['Modulação', modulation ? `${modulation.source} → ${modulation.target} (${modulation.strategy}, ${modulation.stage ?? 'concluída'})` : 'nenhuma em andamento'],
+        ['Compasso e BPM', `${playing.meter ?? identity.meter ?? 'n/d'} (${playing.grouping ?? ''}) · ${playing.quarter_bpm ?? 'n/d'} semínimas/min`],
+        ['Formação', (playing.active_roles || []).join(', ') || 'n/d'],
+        ['Tensão local / estrutural', `${tension.local ?? 'n/d'} / ${tension.structural ?? 'n/d'}`],
+        ['Temas ativos', themes.map((t) => `${t.label} (${t.uses} usos)`).join(' · ') || 'nenhum'],
+        ['Transição de gênero', transition ? `${transition.source} → ${transition.target}: ${transition.status}` : 'nenhuma'],
+        ['Composições', `iniciadas ${compositions.started ?? 0} · concluídas ${compositions.completed ?? 0}`],
+        ['Última decisão adaptativa', decision ? decision.detail : 'nenhuma'],
+        ['Limites e fallbacks', `${JSON.stringify(longform.limits_hit || {})} · ${JSON.stringify(longform.fallbacks || {})}`],
+    ]);
+}
+
+async function sendNewComposition() {
+    const feedback = document.getElementById('longform-feedback');
+    if (feedback) feedback.textContent = 'Solicitando nova composição…';
+    try {
+        const response = await fetch('/api/longform/new-composition', {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+        if (feedback) feedback.textContent = `Aceito; nova composição a partir do passo ${result.applies_from_step}.`;
+    } catch (error) {
+        console.error('Falha ao solicitar nova composição:', error);
+        if (feedback) feedback.textContent = `Não aplicado: ${error.message}`;
+    }
 }
 
 async function sendGenreRequest(payload) {
