@@ -113,6 +113,29 @@
             <div class="stats-list" id="mapping-rejections"></div>
         </section>
 
+        <section class="card advanced-card" id="genre-panel" hidden>
+            <div class="card-header">
+                <h2>GÊNERO E ESTRUTURA</h2>
+                <span class="badge" id="genre-mode">desativado</span>
+            </div>
+            <p class="advanced-note">Compositor de gêneros (Fase 10). Mudanças valem a partir da próxima frase ainda não planejada; programas GM não são verificados contra o SoundFont.</p>
+            <div class="diagnostic-actions">
+                <label class="diagnostic-field">Gênero manual
+                    <select id="genre-select">
+                        <option value="lofi">Lo-Fi</option><option value="jazz">Jazz</option>
+                        <option value="ambient">Ambient</option><option value="rock">Rock</option>
+                        <option value="metal">Metal</option><option value="electronic">Electronic</option>
+                        <option value="classical">Classical</option><option value="orchestral">Orchestral</option>
+                    </select>
+                </label>
+                <button type="button" id="genre-apply-manual">Fixar gênero</button>
+                <button type="button" id="genre-apply-auto">Automático</button>
+            </div>
+            <div class="stats-list" id="genre-summary"></div>
+            <div class="stats-list" id="genre-roles"></div>
+            <p class="advanced-note" id="genre-feedback" aria-live="polite"></p>
+        </section>
+
         <section class="card advanced-card" id="orchestration-panel" hidden>
             <div class="card-header">
                 <h2>ORQUESTRAÇÃO INSTRUMENTAL</h2>

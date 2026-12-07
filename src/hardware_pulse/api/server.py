@@ -104,6 +104,9 @@ def create_app(
                     orchestration_snapshot = None
                 if callable(orchestration_snapshot):
                     result["orchestration"] = orchestration_snapshot()
+                genre_snapshot = getattr(type(active_composer), "get_genre_snapshot", None)
+                if callable(genre_snapshot):
+                    result["genre"] = active_composer.get_genre_snapshot()
                 get_composition_snapshot = getattr(active_composer, "get_state_snapshot", None)
                 if get_composition_snapshot is None:
                     raise TypeError("O compositor não oferece snapshot coerente do estado.")
@@ -155,6 +158,45 @@ def create_app(
                 or parsed.netloc.lower() != request.url.netloc.lower()
             ):
                 raise HTTPException(status_code=403, detail="Origem de controle inválida.")
+
+    if settings.genres.enabled:
+
+        def require_genre_composer() -> Any:
+            composer = app.state.composer
+            if not callable(getattr(type(composer), "get_genre_snapshot", None)):
+                raise HTTPException(status_code=409, detail="Compositor de gêneros inativo.")
+            return composer
+
+        @app.get("/api/genre")
+        async def get_genre_state(request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            return require_genre_composer().get_genre_snapshot()
+
+        @app.put("/api/genre")
+        async def set_genre_selection(request: Request) -> dict[str, Any]:
+            require_local_control_request(request)
+            composer = require_genre_composer()
+            try:
+                payload = await request.json()
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="JSON inválido.") from exc
+            if not isinstance(payload, dict) or set(payload) - {"mode", "genre", "allowed"}:
+                raise HTTPException(status_code=400, detail="Use mode, genre e allowed.")
+            mode = payload.get("mode")
+            genre = payload.get("genre")
+            allowed = payload.get("allowed") or []
+            if (
+                mode not in {"manual", "auto"}
+                or (genre is not None and not isinstance(genre, str))
+                or not isinstance(allowed, list)
+                or any(not isinstance(item, str) for item in allowed)
+                or len(allowed) > 8
+            ):
+                raise HTTPException(status_code=400, detail="Seleção de gênero inválida.")
+            try:
+                return composer.set_genre_mode(mode, genre=genre, allowed=tuple(allowed))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if settings.orchestration.enabled:
 

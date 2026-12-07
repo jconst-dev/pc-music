@@ -128,3 +128,14 @@ O conjunto tem 14 categorias de coletor e no máximo um worker ativo por categor
 - A única plataforma executada continua Ubuntu 24.04.3 em WSL2, x86-64 e CPython 3.12.3. O host não tem FluidSynth, PortAudio, SoundFont verificado ou dispositivo validado; reprodução real não foi comprovada.
 
 Os contratos e métricas estão em [telemetry.md](telemetry.md); regras de elegibilidade e dimensões estão em [musical-mapping.md](musical-mapping.md), e janelas/normalização estão em [signal-processing.md](signal-processing.md). Provedores e limites por plataforma estão em [advanced-telemetry.md](advanced-telemetry.md) e [platform-capabilities.md](platform-capabilities.md). A temporização musical está em [music-scheduler.md](music-scheduler.md); o pipeline de áudio está em [audio-pipeline.md](audio-pipeline.md), DSP em [digital-signal-processing.md](digital-signal-processing.md), dispositivos em [audio-devices.md](audio-devices.md), desempenho em [audio-performance.md](audio-performance.md), e resultados em [validation.md](validation.md).
+
+## Fase 10 — compositor de gêneros (opt-in)
+
+Com `PC_MUSIC_COMPOSER_MODE=autonomous` e `PC_MUSIC_GENRES_ENABLED=true`, `main()`
+instancia `GenreComposerEngine` no lugar do `AutonomousComposerEngine` (exclusivo com a
+orquestração F9). O engine respeita o mesmo contrato do compositor (`start/stop`,
+`apply_mapping_snapshot`, `get_next_step`, `skip_steps`, `bpm`, `get_state_snapshot`),
+planeja frases inteiras numa thread própria e entrega eventos já posicionados em ticks
+absolutos. O sequenciador de 16 passos passa a ser apenas grade de despacho (240
+ticks); compasso e frase vêm do `Meter`. Scheduler, worker de áudio, DSP, captura e
+diagnósticos não foram alterados. Detalhes em [musical-genres.md](musical-genres.md).

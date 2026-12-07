@@ -67,3 +67,21 @@ duração, canal, andamento ou timing. Executar bypass DSP e cadeia normal separ
 Registrar cada execução em arquivo incremental, correlacionando datas, seed,
 presets efetivos e métricas de áudio. A conclusão de que a música está agradável
 requer avaliação auditiva humana; resultados headless não substituem essa etapa.
+
+## Fase 10 — pendências registradas
+
+- Validação auditiva e nativa dos oito gêneros (presets, equilíbrio, articulações
+  por padrão de notas, tremolo/trinado/glissando) — separada do aceite funcional.
+- Vibrato, portamento, pitch bend e CC64 não executados: o contrato `MusicalEvent`
+  só carrega CC7/CC10/CC11. Exigiria estender o worker de áudio (fora do escopo F10).
+- CC11 por evento afeta o canal inteiro; linhas que compartilhem canal não existem
+  hoje, mas a regra deve ser mantida.
+- Troca de gênero tem latência de até ~2 frases (sem replanejamento de frases já
+  planejadas).
+- Mute por papel do diagnóstico F8.1 cobre só os cinco nomes legados; linhas novas
+  (counter, arpeggio, reinforcement, timpani) não têm mute dedicado.
+- Afinidades de gênero e pesos de avaliação são heurísticas não calibradas por escuta.
+- Verificação JS feita só sintaticamente (`node --check` do driver Playwright); a
+  interação no navegador não foi testada.
+- `uv` não estava disponível no PATH desta sessão WSL; comandos executados com o
+  `.venv` existente (sem nova dependência; `uv.lock` não foi alterado).
