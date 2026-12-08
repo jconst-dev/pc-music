@@ -185,3 +185,134 @@ def test_sequencer_requires_started_scheduler_and_rejects_invalid_time() -> None
     with pytest.raises(ValueError, match="now"):
         sequencer.produce_due_step(float("nan"))
     scheduler.stop()
+
+
+# --- Phase 12.1: lookahead (regression for events scheduled already late) ---
+
+
+def test_lookahead_schedules_next_step_before_its_deadline() -> None:
+    clock = ManualClock()
+    backend = RecordingBackend()
+    headroom = []
+    scheduler = MusicalScheduler(
+        backend,
+        120,
+        clock=clock,
+        event_observer=lambda kind, event, deadline, observed, *_: (
+            headroom.append(deadline - observed) if kind == "scheduled" else None
+        ),
+    )
+    scheduler.start(threaded=False)
+    sequencer = CompositionSequencer(ComposerEngine(seed=3), scheduler, lookahead_seconds=0.06)
+
+    sequencer.produce_due_step()  # step 0 (due now); also syncs the composer BPM
+    first = len(headroom)
+    sixteenth = 15.0 / scheduler.bpm
+    start = clock.now
+    clock.set(start + sixteenth - 0.07)  # 70 ms before step 1: not yet in the horizon
+    assert sequencer.produce_due_step() == 0
+    for step in range(1, 17):  # each step is handed over inside its 60 ms horizon
+        clock.set(start + step * sixteenth - 0.059)
+        sequencer.produce_due_step()
+        assert sequencer.snapshot().next_step == step + 1
+    later = headroom[first:]
+    assert later and min(later) > 0.05
+    assert sequencer.snapshot().steps_skipped == 0
+    scheduler.stop()
+
+
+def test_lookahead_still_skips_steps_whose_beat_already_passed() -> None:
+    clock = ManualClock()
+    scheduler = MusicalScheduler(RecordingBackend(), 120, clock=clock)
+    scheduler.start(threaded=False)
+    sequencer = CompositionSequencer(ComposerEngine(seed=3), scheduler, lookahead_seconds=0.06)
+    sequencer.produce_due_step()
+    sixteenth = 15.0 / scheduler.bpm
+    clock.set(clock.now + 8 * sixteenth + 0.001)  # steps 1..7 are obsolete
+    sequencer.produce_due_step()
+    snapshot = sequencer.snapshot()
+    assert snapshot.steps_skipped == 7
+    assert snapshot.next_step == 9  # step 8 (current) produced, nothing past the horizon
+    scheduler.stop()
+
+
+def test_zero_lookahead_preserves_original_one_step_behaviour() -> None:
+    clock = ManualClock()
+    scheduler = MusicalScheduler(RecordingBackend(), 120, clock=clock)
+    scheduler.start(threaded=False)
+    sequencer = CompositionSequencer(ComposerEngine(seed=3), scheduler)
+    sequencer.produce_due_step()
+    clock.set(clock.now + 15.0 / scheduler.bpm - 0.01)
+    sequencer.produce_due_step()
+    assert sequencer.snapshot().next_step == 1
+    scheduler.stop()
+
+
+@pytest.mark.parametrize("bad", [-0.01, 0.6, float("nan"), True, "0.1"])
+def test_lookahead_is_validated(bad) -> None:
+    scheduler = MusicalScheduler(RecordingBackend(), 120, clock=ManualClock())
+    with pytest.raises(ValueError):
+        CompositionSequencer(ComposerEngine(seed=3), scheduler, lookahead_seconds=bad)
+
+
+def _lookahead_rig(observer=None):
+    clock = ManualClock()
+    backend = RecordingBackend()
+    scheduler = MusicalScheduler(backend, 120, clock=clock, event_observer=observer)
+    scheduler.start(threaded=False)
+    sequencer = CompositionSequencer(ComposerEngine(seed=3), scheduler, lookahead_seconds=0.06)
+    sequencer.produce_due_step()
+    scheduler.dispatch_due()
+    return clock, backend, scheduler, sequencer
+
+
+def test_pause_is_immediate_even_with_events_already_handed_ahead() -> None:
+    clock, backend, scheduler, sequencer = _lookahead_rig()
+    sixteenth = 15.0 / scheduler.bpm
+    start = clock.now
+    for step in range(1, 9):  # hand steps over 59 ms early, dispatching what is due
+        clock.set(start + step * sixteenth - 0.059)
+        sequencer.produce_due_step()
+        scheduler.dispatch_due()
+    assert scheduler.snapshot().pending_items > 0  # events sitting in the lookahead window
+    sequencer.pause()
+    calls = len(backend.calls)
+    clock.set(clock.now + 5.0)  # far past every pending deadline
+    scheduler.dispatch_due()
+    sequencer.produce_due_step()
+    assert not [c for c in backend.calls[calls:] if c[0] == "on"]  # nothing sounds while paused
+    sequencer.resume()
+    clock.set(clock.now + 0.06)
+    scheduler.dispatch_due()  # the held lookahead events play after resume, at their beat
+    assert [c for c in backend.calls[calls:] if c[0] == "on"]
+    scheduler.stop()
+
+
+def test_tempo_change_retimes_events_already_handed_ahead() -> None:
+    scheduled = []
+    clock, backend, scheduler, sequencer = _lookahead_rig(
+        lambda kind, event, *_: scheduled.append(event) if kind == "scheduled" else None
+    )
+    sixteenth = 15.0 / scheduler.bpm
+    start = clock.now
+    ahead = []
+    for step in range(1, 17):
+        clock.set(start + step * sixteenth - 0.059)
+        before = len(scheduled)
+        sequencer.produce_due_step()
+        ahead = scheduled[before:]
+        if ahead:
+            break
+    assert ahead, "no step produced events within 16 steps"
+    beat = ahead[0].start_beat
+    old_wait = scheduler.time_at_beat(beat) - clock.now
+    assert old_wait == pytest.approx(0.059, abs=0.002)
+    scheduler.set_bpm(scheduler.bpm / 2)  # half speed: the pending note is twice as far
+    calls = len(backend.calls)
+    clock.set(clock.now + old_wait + 0.005)
+    scheduler.dispatch_due()
+    assert not [c for c in backend.calls[calls:] if c[0] == "on"]  # not fired at old time
+    assert scheduler.time_at_beat(beat) - (clock.now - old_wait - 0.005) == pytest.approx(
+        2 * old_wait, abs=0.002
+    )
+    scheduler.stop()

@@ -174,6 +174,66 @@ async function shot(page, name) {
         assert.deepEqual(errors, []);
     });
 
+    // ---- Fase 12.1.8: teclado, nomes acessíveis, regiões e reconexão (Chromium real).
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await step('todos os controles visíveis têm nome acessível', async () => {
+        await page.click('[data-view="mixer"]');
+        await page.waitForTimeout(1500);
+        const unnamed = await page.evaluate(() => {
+            const visible = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+            const named = (el) => {
+                if ((el.getAttribute('aria-label') || '').trim()) return true;
+                const by = el.getAttribute('aria-labelledby');
+                if (by && by.split(/\s+/).some((id) => (document.getElementById(id)?.textContent || '').trim())) return true;
+                if (el.labels && [...el.labels].some((l) => l.textContent.trim())) return true;
+                if ((el.getAttribute('title') || '').trim()) return true;
+                if (el.tagName === 'BUTTON' && el.textContent.trim()) return true;
+                return false;
+            };
+            return [...document.querySelectorAll('button, input, select, textarea, [role="slider"], [role="tab"]')]
+                .filter((el) => visible(el) && !named(el))
+                .map((el) => el.outerHTML.slice(0, 120));
+        });
+        assert.deepEqual(unnamed, []);
+    });
+
+    await step('regiões navegáveis (nav, header, main) e status anunciado', async () => {
+        const landmarks = await page.evaluate(() => ({
+            nav: !!document.querySelector('nav[aria-label]'),
+            header: !!document.querySelector('header[aria-label]'),
+            main: !!document.querySelector('main'),
+            connectionLive: document.querySelector('#connection')?.getAttribute('aria-live'),
+        }));
+        assert.deepEqual(landmarks, { nav: true, header: true, main: true, connectionLive: 'polite' });
+    });
+
+    await step('teclado: Tab alcança a navegação e Enter troca de área', async () => {
+        await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => document.querySelector('#connection')?.textContent === 'online', null, { timeout: 15000 });
+        let reached = null;
+        for (let i = 0; i < 40 && !reached; i += 1) {
+            await page.keyboard.press('Tab');
+            reached = await page.evaluate(() => {
+                const el = document.activeElement;
+                return el?.dataset?.view === 'audio' ? 'audio' : null;
+            });
+        }
+        assert.equal(reached, 'audio', 'Tab não alcançou o item "audio" da navegação');
+        const outline = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+        assert.notEqual(outline, 'none', 'foco sem indicador visível');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => document.querySelector('[data-view="audio"]').getAttribute('aria-current') === 'page');
+    });
+
+    await step('reconexão: indica offline e volta a online sem recarregar', async () => {
+        await page.route('**/api/**', (route) => route.abort('connectionrefused'));
+        await page.waitForFunction(() => (document.querySelector('#connection')?.textContent || '').startsWith('offline'), null, { timeout: 15000 });
+        await shot(page, 'offline');
+        await page.unroute('**/api/**');
+        await page.waitForFunction(() => document.querySelector('#connection')?.textContent === 'online', null, { timeout: 20000 });
+    });
+
     const polling = await page.evaluate(() => [...document.querySelectorAll('#views .rows .row')].length);
     await browser.close();
     const failed = results.filter((r) => !r.ok);

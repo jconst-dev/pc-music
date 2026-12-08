@@ -4,9 +4,12 @@ Lines are identified by ``line:<role>``. In the Phase 10/11 genre composers each
 role owns a fixed MIDI channel (``ROLE_CHANNELS``), so a formation change can
 never move a control to another channel. Mute/solo use the audio backend's
 channel mute, which runs on the synth owner thread and releases every sounding
-note of the channel (no stuck notes). Volume/pan overrides are applied by the
-composer to events dispatched from the next step on; this is MIDI CC per
-channel, not an independent PCM mix or stems.
+note of the channel (no stuck notes). Volume/pan overrides (Phase 12.1.4) go to
+the audio backend's synth owner and are sent immediately as CC7/CC10 — notes
+already sounding change too — and every later per-event channel control keeps
+the override. Phase 9 orchestration allocates channels dynamically, so there
+the mix is delegated to its role controls. This is MIDI CC per channel, not an
+independent PCM mix or stems.
 """
 
 from __future__ import annotations
@@ -24,6 +27,19 @@ LEGACY_FUNCTION = {
     "lead": "melodia (legado)",
     "drums": "percussão (legado)",
 }
+
+
+def _matches(info: dict | None, program: dict | None) -> bool | None:
+    """Requested GM program == program the synth owner confirmed loading?
+
+    ``None`` when either side is unknown (no phrase yet, legacy source, or no
+    synth report) — never a guessed ``True``.
+    """
+    if not info or program is None or info.get("program_index_0_based") is None:
+        return None
+    if not program.get("verified") or not program.get("available"):
+        return False
+    return program.get("program_index_0_based") == info.get("program_index_0_based")
 
 
 class MixerError(ValueError):
@@ -116,6 +132,7 @@ class LineMixer:
                             "available": program.get("available"),
                             "selection_status": program.get("selection_status"),
                         },
+                        "effective_matches_request": _matches(info, program),
                         "muted": line_id in self._muted,
                         "soloed": self._solo == line_id,
                         "audible_by_mixer": self._audible(line_id),
@@ -134,9 +151,8 @@ class LineMixer:
                 "source": self.source,
                 "genre": genre_label,
                 "solo": self._solo,
-                "mix_overrides_supported": callable(
-                    getattr(self.composer, "set_channel_mix_override", None)
-                ),
+                "mix_overrides_supported": self._mix_route() is not None,
+                "mix_override_route": self._mix_route(),
                 "backend_reports_active_notes": active_notes is not None,
                 "backend_reports_programs": programs is not None,
                 "control_semantics": "MIDI por canal (CC7/CC10 e mute de canal); não é mixagem "
@@ -183,12 +199,41 @@ class LineMixer:
             self._solo = line_id
             return self._apply()
 
+    def _mix_route(self) -> str | None:
+        if self.source == "orchestration":
+            return (
+                "orchestration_role"
+                if callable(getattr(self.composer, "set_role_mix", None))
+                else None
+            )
+        if callable(getattr(self.audio, "set_channel_mix_override", None)):
+            return "synth_immediate"
+        if callable(getattr(self.composer, "set_channel_mix_override", None)):
+            return "next_events"
+        return None
+
+    def _send_mix(self, line_id: str, channel: int, volume, pan) -> str:
+        route = self._mix_route()
+        if route is None:
+            raise MixerError("O compositor/backend ativo não aceita mixagem por linha.")
+        if route == "orchestration_role":
+            role = line_id.split(":", 1)[1]
+            try:
+                self.composer.set_role_mix(role, volume=volume, pan=pan)
+            except ValueError as exc:
+                raise MixerError(str(exc)) from exc
+            return "papel da orquestração (canais dinâmicos)"
+        composer_setter = getattr(self.composer, "set_channel_mix_override", None)
+        if callable(composer_setter):
+            composer_setter(channel, volume, pan)  # keeps event records consistent
+        if route == "synth_immediate":
+            self.audio.set_channel_mix_override(channel, volume, pan)
+            return "imediato no synth (CC7/CC10), inclusive notas sustentadas"
+        return "eventos despachados a partir do próximo passo"
+
     def set_mix(self, line_id: str, *, volume: Any = None, pan: Any = None) -> dict[str, Any]:
         volume = _validate_midi("volume", volume)
         pan = _validate_midi("pan", pan)
-        setter = getattr(self.composer, "set_channel_mix_override", None)
-        if not callable(setter):
-            raise MixerError("O compositor ativo não aceita mixagem por linha.")
         with self._lock:
             channel = self._require(line_id)
             current = self._overrides.get(line_id, (None, None))
@@ -196,22 +241,17 @@ class LineMixer:
                 volume if volume is not None else current[0],
                 pan if pan is not None else current[1],
             )
+            applies = self._send_mix(line_id, channel, *merged)
             self._overrides[line_id] = merged
-            setter(channel, *merged)
-            return {
-                "line": line_id,
-                "volume": merged[0],
-                "pan": merged[1],
-                "applies": "eventos despachados a partir do próximo passo",
-            }
+            self.commands_sent += 1
+            return {"line": line_id, "volume": merged[0], "pan": merged[1], "applies": applies}
 
     def reset_mix(self, line_id: str) -> dict[str, Any]:
-        setter = getattr(self.composer, "set_channel_mix_override", None)
         with self._lock:
             channel = self._require(line_id)
             self._overrides.pop(line_id, None)
-            if callable(setter):
-                setter(channel, None, None)
+            if self._mix_route() is not None:
+                self._send_mix(line_id, channel, None, None)
             return {"line": line_id, "volume": None, "pan": None}
 
     def _apply(self) -> dict[str, Any]:

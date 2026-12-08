@@ -131,6 +131,7 @@ class AudioSynthCommand:
         "note_on",
         "note_off",
         "control_change",
+        "pitch_bend",
         "channel_mute",
         "channel_controls",
         "program_select",
@@ -156,6 +157,7 @@ class AudioSynthCommand:
             "note_on",
             "note_off",
             "control_change",
+            "pitch_bend",
             "channel_mute",
             "channel_controls",
             "program_select",
@@ -177,6 +179,7 @@ class AudioSynthCommand:
             "note_on",
             "note_off",
             "control_change",
+            "pitch_bend",
             "channel_mute",
             "channel_controls",
             "program_select",
@@ -189,6 +192,8 @@ class AudioSynthCommand:
         if self.kind == "control_change":
             self._validate_range("controller", self.controller, 0, 127)
             self._validate_range("value", self.value, 0, 127)
+        if self.kind == "pitch_bend":
+            self._validate_range("value", self.value, -8192, 8191)
         if self.kind == "channel_mute":
             self._validate_range("value", self.value, 0, 1)
         if self.kind == "program_select":

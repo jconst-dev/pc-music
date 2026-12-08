@@ -64,21 +64,36 @@ def pcm_analysis(observation: dict[str, Any]) -> dict[str, Any]:
     except ImportError:  # pragma: no cover - numpy ships with the audio extra
         result["reason"] = "numpy indisponível"
         return result
+    # Channels are analysed separately (frames × channels). Averaging L and R
+    # into mono would cancel anti-phase content and under-report peaks.
     arrays = []
     for _t, data, channels in blocks[-4:]:
         samples = np.frombuffer(data, dtype=np.float32)
-        if channels > 1:
-            samples = samples.reshape(-1, channels).mean(axis=1)
-        arrays.append(samples)
-    mono = np.concatenate(arrays)
-    if mono.size < 64:
+        arrays.append(samples.reshape(-1, max(1, channels)))
+    widths = {array.shape[1] for array in arrays}
+    if len(widths) != 1:
+        arrays = [array[:, :1] for array in arrays]
+    frames = np.concatenate(arrays)
+    if frames.shape[0] < 64:
         result["reason"] = "amostras insuficientes"
         return result
-    chunk = max(1, mono.size // WAVEFORM_POINTS)
-    usable = mono[: chunk * (mono.size // chunk)].reshape(-1, chunk)
-    window = np.hanning(mono.size)
-    spectrum = np.abs(np.fft.rfft(mono * window)) / max(1.0, window.sum() / 2)
-    freqs = np.fft.rfftfreq(mono.size, 1.0 / sample_rate)
+    count = frames.shape[0]
+    chunk = max(1, count // WAVEFORM_POINTS)
+    usable = frames[: chunk * (count // chunk)]
+    usable_min = usable.min(axis=1).reshape(-1, chunk)
+    usable_max = usable.max(axis=1).reshape(-1, chunk)
+    window = np.hanning(count)
+    per_channel = np.abs(np.fft.rfft(frames * window[:, None], axis=0))
+    # Power sum across channels: anti-phase L/R stays visible in the spectrum.
+    spectrum = np.sqrt(np.mean(per_channel**2, axis=1)) / max(1.0, window.sum() / 2)
+    freqs = np.fft.rfftfreq(count, 1.0 / sample_rate)
+    stereo_correlation = None
+    if frames.shape[1] == 2:
+        left = frames[:, 0].astype(np.float64)
+        right = frames[:, 1].astype(np.float64)
+        denominator = math.sqrt(float(np.dot(left, left)) * float(np.dot(right, right)))
+        if denominator > 1e-12:
+            stereo_correlation = round(float(np.dot(left, right)) / denominator, 4)
     edges = np.geomspace(30.0, sample_rate / 2, SPECTRUM_BANDS + 1)
     bands = []
     for low, high in zip(edges[:-1], edges[1:]):
@@ -96,16 +111,19 @@ def pcm_analysis(observation: dict[str, Any]) -> dict[str, Any]:
                 "db": round(20 * math.log10(max(level, 1e-9)), 2),
             }
         )
-    peak = float(np.max(np.abs(mono)))
-    rms = float(np.sqrt(np.mean(mono.astype(np.float64) ** 2)))
+    peak = float(np.max(np.abs(frames)))
+    rms = float(np.sqrt(np.mean(frames.astype(np.float64) ** 2)))
     result.update(
         available=True,
-        window_samples=int(mono.size),
-        window_ms=round(mono.size / sample_rate * 1000, 2),
+        analysis="por canal: pico/RMS sobre todos os canais; espectro = soma de potência",
+        channels=int(frames.shape[1]),
+        stereo_correlation=stereo_correlation,
+        window_samples=int(count),
+        window_ms=round(count / sample_rate * 1000, 2),
         block_age_seconds=round(time.monotonic() - blocks[-1][0], 3),
         waveform={
-            "min": [round(float(v), 4) for v in usable.min(axis=1)],
-            "max": [round(float(v), 4) for v in usable.max(axis=1)],
+            "min": [round(float(v), 4) for v in usable_min.min(axis=1)],
+            "max": [round(float(v), 4) for v in usable_max.max(axis=1)],
         },
         spectrum=bands,
         peak=round(peak, 5),
@@ -119,40 +137,81 @@ def pcm_analysis(observation: dict[str, Any]) -> dict[str, Any]:
 def telemetry_history(history: tuple, names: list[str], points: int, now: float) -> dict:
     """Series of real samples; missing values stay ``null`` (no interpolation).
 
-    One pass over each selected snapshot's metrics (not one per requested
-    series). A value is only returned when the sample status is AVAILABLE.
+    ``history`` holds raw ``(snapshot_id, created_monotonic, rows)`` entries
+    (``rows`` = ``(name, device_id, unit, status, value)`` tuples) or views
+    with ``created_monotonic``/``metrics``. The stride is applied before any row
+    is read, and each series remembers the row position where it was last
+    found, so the usual cost is O(selected snapshots x requested series) rather
+    than O(snapshots x all metrics). A value is only returned when the sample
+    status is AVAILABLE.
     """
     points = max(2, min(MAX_HISTORY_POINTS, points))
     stride = max(1, math.ceil(len(history) / points))
     selected = history[::-1][::stride][::-1]
-    wanted: dict[str, list[tuple[str, str]]] = {}
+    targets = []
     for key in names:
         name, _, device = key.partition("@")
-        wanted.setdefault(name, []).append((key, device))
+        targets.append((key, name, device or None))
     series: dict[str, dict[str, Any]] = {key: {"unit": None, "points": []} for key in names}
-    for snapshot in selected:
-        found: dict[str, Any] = {}
-        for metric in snapshot.metrics:
-            for key, device in wanted.get(metric.name, ()):
-                if key not in found and (not device or metric.device_id == device):
-                    found[key] = metric
-        t = round(snapshot.created_monotonic - now, 2)
-        for key in names:
-            sample = found.get(key)
-            if sample is None:
+    positions: dict[str, int] = {}
+    # Rows follow the sampler's insertion order: a new metric is appended and a
+    # removal shortens the tuple, so (length, last key) changes whenever a
+    # missing series could have appeared.
+    absent: dict[str, tuple[int, Any]] = {}
+
+    def matches(row: Any, name: str, device: str | None) -> bool:
+        return row[0] == name and (device is None or row[1] == device)
+
+    for entry in selected:
+        if isinstance(entry, tuple) and len(entry) == 3 and not hasattr(entry, "metrics"):
+            created, rows = entry[1], entry[2]
+        else:
+            created = entry.created_monotonic
+            rows = tuple(
+                (m.name, m.device_id, m.unit, getattr(m.status, "value", m.status), m.value)
+                for m in entry.metrics
+            )
+        t = round(created - now, 2)
+        for key, name, device in targets:
+            row = None
+            index = positions.get(key)
+            layout = (len(rows), rows[-1][:2] if rows else None)
+            if index is not None and index < len(rows) and matches(rows[index], name, device):
+                row = rows[index]
+            elif absent.get(key) == layout:
+                row = None
+            else:
+                for index, candidate in enumerate(rows):
+                    if matches(candidate, name, device):
+                        row = candidate
+                        positions[key] = index
+                        break
+                else:
+                    absent[key] = layout
+            if row is None:
                 series[key]["points"].append({"t": t, "v": None, "s": "MISSING"})
                 continue
-            series[key]["unit"] = series[key]["unit"] or sample.unit
-            status = getattr(sample.status, "value", sample.status)
-            value = sample.value
+            _, _, unit, status, value = row
+            series[key]["unit"] = series[key]["unit"] or unit
+            status = getattr(status, "value", status)
             numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
             series[key]["points"].append(
                 {"t": t, "v": value if numeric and status == "AVAILABLE" else None, "s": status}
             )
+    first = selected[0] if selected else None
+    first_created = (
+        None
+        if first is None
+        else (
+            first[1]
+            if isinstance(first, tuple) and not hasattr(first, "metrics")
+            else first.created_monotonic
+        )
+    )
     return {
         "history_length": len(history),
         "stride": stride,
-        "span_seconds": None if not selected else round(now - selected[0].created_monotonic, 1),
+        "span_seconds": None if first_created is None else round(now - first_created, 1),
         "series": series,
     }
 
@@ -334,6 +393,40 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
             raise HTTPException(status_code=503, detail=message)
         return value
 
+    def remember(section: str, key: str | None, value: Any) -> dict[str, Any] | None:
+        """Persist an accepted change; failures are reported in the response."""
+        store = composer_attr("preferences_store")
+        if store is None:
+            return None
+        try:
+            store.update(section, key, value)
+            return {"persisted": True}
+        except (ValueError, OSError) as exc:
+            return {"persisted": False, "reason": str(exc)}
+
+    @app.get("/api/preferences")
+    async def get_preferences(request: Request) -> dict[str, Any]:
+        require_local(request)
+        store = composer_attr("preferences_store")
+        if store is None:
+            return {"enabled": False, "reason": "PC_MUSIC_PREFERENCES_FILE=off ou sem aplicação"}
+        return {
+            "enabled": True,
+            **store.snapshot(),
+            "applied_at_start": composer_attr("preferences_applied"),
+        }
+
+    @app.delete("/api/preferences")
+    async def reset_preferences(request: Request) -> dict[str, Any]:
+        require_local(request)
+        store = require_attr("preferences_store", "Persistência de preferências desativada.")
+        try:
+            result = store.reset()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Falha ao remover: {exc}") from exc
+        result["note"] = "valores em execução permanecem até reiniciar"
+        return result
+
     # ------------------------------------------------------------------ state
 
     @app.get("/api/state")
@@ -428,7 +521,11 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
             raise HTTPException(status_code=503, detail="Backend sem volume principal.") from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return audio.current_controls()
+        result = audio.current_controls()
+        if "volume" in body:
+            # Mute is not persisted: start-up silence would look like a fault.
+            result["preferences"] = remember("audio", "master_volume", body["volume"])
+        return result
 
     @app.put("/api/audio/effects")
     async def set_effects(request: Request) -> dict[str, Any]:
@@ -452,7 +549,11 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
             setter(effects)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return app.state.engine.current_controls()
+        result = app.state.engine.current_controls()
+        # A selection without the limiter is refused by the store (never restored
+        # at start-up without confirmation); the response says so.
+        result["preferences"] = remember("audio", "effects", effects)
+        return result
 
     @app.get("/api/audio/scope")
     async def get_scope(request: Request) -> dict[str, Any]:
@@ -492,6 +593,11 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
             },
             "soundfont": None if settings.soundfont_path is None else settings.soundfont_path.name,
             "host_api": None,
+            "device_recording": (
+                app.state.engine.device_recording()
+                if callable(getattr(app.state.engine, "device_recording", None))
+                else None
+            ),
         }
 
     # ------------------------------------------------------------------ mixer
@@ -520,6 +626,11 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
                 result["mix"] = mixer.set_mix(
                     line_id, volume=body.get("volume"), pan=body.get("pan")
                 )
+            change: dict[str, Any] = {}
+            if body.get("reset") is True:
+                change.update(volume=None, pan=None)
+            change.update({k: body[k] for k in ("volume", "pan", "muted") if k in body})
+            result["preferences"] = remember("mixer_line", line_id, change)
             return result
         except MixerError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -599,9 +710,12 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="points inteiro.") from exc
         now = getattr(app.state.monitor, "clock", time.monotonic)()
-        history = getter()
+        raw = getattr(app.state.monitor, "get_history_entries", None)
+        history = raw() if callable(raw) else getter()
         if history:
-            now = max(now, history[-1].created_monotonic)
+            last = history[-1]
+            last_created = last[1] if callable(raw) else last.created_monotonic
+            now = max(now, last_created)
         return telemetry_history(history, names, points, now)
 
     # ------------------------------------------------------------------ catalog
@@ -718,7 +832,30 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
         sequencer = getattr(composer_attr("playback_controller"), "sequencer", None)
         scheduler = getattr(sequencer, "scheduler", None)
         audio = getattr(app.state.engine, "get_diagnostics", None)
+        lifecycle = getattr(app.state.engine, "event_lifecycle_counters", None)
+        sched = None if scheduler is None else scheduler.snapshot()
+        engine_counts = lifecycle() if callable(lifecycle) else {}
+        event_counters = {
+            "accepted": getattr(sched, "events_accepted", None),
+            "dropped_late": getattr(sched, "late_note_ons_dropped", None),
+            "cancelled": getattr(sched, "cancelled_events", None),
+            "dispatched": getattr(sched, "note_ons", None),
+            "suppressed": getattr(app.state.engine, "_suppressed_note_ons", None),
+            "applied_to_synth": engine_counts.get("note_ons_applied"),
+            "rendered": engine_counts.get("note_ons_rendered"),
+            "consumed_by_device": engine_counts.get("note_ons_consumed"),
+            "semantics": (
+                "accepted: eventos aceitos na fila do scheduler; dropped_late: note-ons "
+                "descartados por atraso (nunca contados como despachados); dispatched: "
+                "note-ons entregues ao backend; suppressed: recusados no synth (mute/"
+                "programa); applied_to_synth: note-ons executados no FluidSynth; rendered: "
+                "incluídos num bloco PCM sintetizado; consumed_by_device: bloco já lido pelo "
+                "callback do dispositivo (None sem saída de áudio). O planejado está em "
+                "/api/studio (planned)."
+            ),
+        }
         return {
+            "event_counters": event_counters,
             "process": {
                 "cpu_percent_one_core": None if warming else cpu,
                 "cpu_status": "WARMING_UP" if warming else "AVAILABLE",
@@ -728,7 +865,7 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
                 "semantics": "CPU do processo em % de um núcleo (pode passar de 100%)",
             },
             "planning": planning,
-            "scheduler": None if scheduler is None else asdict(scheduler.snapshot()),
+            "scheduler": None if sched is None else asdict(sched),
             "sequencer": None if sequencer is None else asdict(sequencer.snapshot()),
             "audio": None if not callable(audio) else asdict(audio()),
         }
@@ -755,9 +892,12 @@ def register_dashboard_routes(app: Any, settings: AppConfig, require_local) -> N
             if not body:
                 raise HTTPException(status_code=422, detail="Nenhuma alteração informada.")
             try:
-                return updater(body)
+                result = updater(body)
             except (ValueError, TypeError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if isinstance(result, dict):
+                result = {**result, "preferences": remember("longform", None, body)}
+            return result
 
         @app.post("/api/genre/cancel")
         async def cancel_genre(request: Request) -> dict[str, Any]:

@@ -468,9 +468,11 @@ def test_riff_repetition_is_legitimate_and_counted() -> None:
 # --------------------------------------------------------------------------- articulation
 
 
-def test_articulation_realizations_and_unavailable_fallbacks() -> None:
-    assert REALIZATION["vibrato"][0] == "unavailable"
-    assert REALIZATION["portamento"][0] == "unavailable"
+def test_articulation_realizations_use_typed_midi_controls() -> None:
+    assert REALIZATION["vibrato"][0] == "control_change"
+    assert REALIZATION["portamento"][0] == "control_change"
+    assert REALIZATION["sustain"][0] == "control_change"
+    assert REALIZATION["bend"][0] == "pitch_bend"
     assert REALIZATION["pizzicato"][0] == "preset"
     assert REALIZATION["expression"][0] == "control_change"
     orchestral = plan("orchestral", level=0.9)
@@ -478,12 +480,50 @@ def test_articulation_realizations_and_unavailable_fallbacks() -> None:
     pizz = plan("orchestral", level=0.2, rhythmic_density=0.5)
     if any(note.articulation == "pizzicato" for note in pizz.notes):
         assert pizz.programs["harmony"] == 45
-    seen_vibrato = any(
-        plan(genre, seed=seed, level=0.7).articulations.get("vibrato:unavailable")
+    vibrato = [
+        note
         for genre in ("classical", "orchestral")
         for seed in range(6)
+        for note in plan(genre, seed=seed, level=0.7).notes
+        if note.articulation == "vibrato"
+    ]
+    assert vibrato
+    for note in vibrato:
+        if note.duration >= 240:
+            assert [c[3] for c in note.controls] == [1, 1, 1, 1]
+            assert all(note.duration // 2 <= c[0] < note.duration for c in note.controls)
+
+
+def test_control_point_gestures_per_articulation() -> None:
+    from hardware_pulse.music.controls import SEMITONE_BEND
+    from hardware_pulse.music.genres.articulation import control_points
+
+    assert control_points("portamento", 480) == ((0, "cc", 40, 5), (0, "cc", 127, 65))
+    assert control_points("sustain", 480) == ((0, "cc", 127, 64),)
+    bend = control_points("bend", 480)
+    assert bend[0] == (0, "pitch_bend", -SEMITONE_BEND, None)
+    assert bend[-1][2] == 0 and bend[-1][0] < 480
+    assert control_points("vibrato", 100) == ()
+    assert control_points("staccato", 480) == ()
+
+
+def test_genre_engine_events_carry_controls_in_beats() -> None:
+    from hardware_pulse.music.genres.articulation import RenderedNote
+    from hardware_pulse.music.genres.engine import _note_controls
+
+    note = RenderedNote(
+        "melody",
+        0,
+        480,
+        60,
+        90,
+        "sustain",
+        "chord",
+        controls=((0, "cc", 127, 64), (480, "cc", 0, 1)),
     )
-    assert seen_vibrato
+    points = _note_controls(note)
+    assert len(points) == 1  # the point at/after the note end is dropped
+    assert points[0].offset_beats == 0 and points[0].controller == 64
 
 
 def test_humanization_is_deterministic_and_bounded() -> None:
@@ -755,7 +795,7 @@ def test_genre_api_exposes_state_and_local_controls() -> None:
         state = asyncio.run(get_route(make_api_request("GET", "/api/genre")))
         assert state["selected_genre"] == "jazz"
         assert state["phrase"]["formation"]["active_roles"]
-        assert all(role["program_verified"] is False for role in state["phrase"]["roles"])
+        assert all(role["program_verified"] is None for role in state["phrase"]["roles"])
         changed = asyncio.run(
             put_route(
                 make_api_request("PUT", "/api/genre", {"mode": "auto", "allowed": ["lofi", "jazz"]})
@@ -795,3 +835,21 @@ def test_glissando_approach_notes_are_distinct_scale_steps() -> None:
             assert all(n.pitch % 12 in scale for n in runs)
             assert len({n.pitch for n in runs}) > 1
     assert found
+
+
+def test_agogic_micro_timing_is_bounded_and_keeps_the_grid() -> None:
+    from hardware_pulse.music.genres.articulation import AGOGIC_MAX_TICKS
+
+    shaped = 0
+    for seed in range(1, 9):
+        phrase = plan("classical", seed=seed)
+        shaped += phrase.line_stats.get("agogic_offsets", 0)
+        melody = sorted((n for n in phrase.notes if n.role == "melody"), key=lambda n: n.tick)
+        for a, b in zip(melody, melody[1:]):
+            assert a.tick <= b.tick  # order preserved, no crossing
+        for note in phrase.notes:
+            assert 0 <= note.tick and note.tick + note.duration <= phrase.total_ticks
+    assert shaped > 0
+    # Non-expressive genre: unchanged grid behaviour.
+    assert plan("metal", seed=3).line_stats.get("agogic_offsets", 0) == 0
+    assert AGOGIC_MAX_TICKS <= 960 // 24

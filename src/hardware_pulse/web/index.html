@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="color-scheme" content="dark">
     <title>Hardware Pulse</title>
+    <link rel="icon" href="data:,">
     <link rel="stylesheet" href="/static/css/dashboard.css">
     <script type="module" src="/static/js/main.js"></script>
 </head>
@@ -45,7 +46,7 @@
                     <output id="master-volume-value" for="master-volume">—</output>
                 </div>
                 <span id="audio-state" class="muted"></span>
-                <span id="connection" class="connection">conectando</span>
+                <span id="connection" class="connection" role="status" aria-live="polite">conectando</span>
                 <p id="control-feedback" class="feedback" aria-live="polite"></p>
             </header>
             <main id="views" tabindex="-1">

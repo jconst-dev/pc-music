@@ -322,6 +322,7 @@ def plan_skeleton(
     candidates: int = 6,
     cadence: str | None = None,
     start_degree: int | None = None,
+    entry_chord: tuple[int, str, str] | None = None,
 ) -> tuple[tuple[HarmonySlot, ...], dict[str, object]]:
     """Evaluate bounded functional skeletons and decorate the winner."""
     names, weights = zip(*language.chords_per_bar)
@@ -381,7 +382,22 @@ def plan_skeleton(
         chord = diatonic_choice(key, degree, language, complexity, rng)
         slots.append(HarmonySlot(start, duration, chord, reasons=(f"grau {degree}",)))
     slots = list(_attach_alternatives(key, slots, language, complexity, cadence, rng))
+    entry_info = None
+    if entry_chord is not None and slots:
+        root_pc, spec, device = entry_chord
+        first = slots[0]
+        chord = make_choice(key, root_pc, spec, degree=None, function="D-prep", device=device)
+        # Decorations of the replaced chord no longer apply to the entry chord.
+        slots[0] = replace(
+            first,
+            chord=chord,
+            alternatives=(),
+            split_alternatives=(),
+            reasons=(f"preparação da modulação: {device}",),
+        )
+        entry_info = {"symbol": chord.symbol, "device": device, "spec": spec}
     return tuple(slots), {
+        "entry_chord": entry_info,
         "cadence": cadence,
         "cadence_forced": forced_cadence is not None,
         "chords_per_bar": per_bar,

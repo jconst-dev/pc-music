@@ -15,6 +15,7 @@ from typing import Any
 
 from hardware_pulse.audio.synthesizer import DIAGNOSTIC_PROGRAMS, FluidSynthPCM
 from hardware_pulse.config import AppConfig
+from hardware_pulse.music.controls import ControlPoint, controls_from_dicts
 from hardware_pulse.music.events import MusicalEvent
 from hardware_pulse.music.lead_event_capture import LeadEventCapture
 
@@ -38,8 +39,7 @@ def controlled_test_patterns() -> tuple[dict[str, Any], ...]:
             "id": "E",
             "name": "alternância de pitches",
             "notes": tuple(
-                (i * 0.45, pitch, 64, 0.35)
-                for i, pitch in enumerate((60, 64, 67, 72, 67, 64))
+                (i * 0.45, pitch, 64, 0.35) for i, pitch in enumerate((60, 64, 67, 72, 67, 64))
             ),
         },
         {
@@ -388,9 +388,7 @@ class AudioDiagnosticSessionController:
                     original_effects if original_effects_enabled else []
                 )
                 self._wait_role_mute(original_mute)
-                self._wait_effect_selection(
-                    original_effects if original_effects_enabled else []
-                )
+                self._wait_effect_selection(original_effects if original_effects_enabled else [])
             finally:
                 if pending:
                     self.scheduler.schedule_many(pending)
@@ -491,9 +489,7 @@ class AudioDiagnosticSessionController:
                 self.sequencer.pause()
             pending = self.scheduler.take_pending_events()
             self._set_job_state("running")
-            master_volume = float(
-                self.audio.get_diagnostic_state().get("master_volume", 0.25)
-            )
+            master_volume = float(self.audio.get_diagnostic_state().get("master_volume", 0.25))
             pcm_before = self._pcm_snapshot()
             result = render_captured_sequence_wav(
                 sequence=self.capture.sequence(),
@@ -549,16 +545,20 @@ class AudioDiagnosticSessionController:
                 event.start_beat,
                 event.duration_beats,
             )
-            actions.append((
-                base_time + event.start_beat * 60.0 / bpm,
-                1,
-                diagnostic_event,
-            ))
-            actions.append((
-                base_time + event.end_beat * 60.0 / bpm,
-                0,
-                diagnostic_event,
-            ))
+            actions.append(
+                (
+                    base_time + event.start_beat * 60.0 / bpm,
+                    1,
+                    diagnostic_event,
+                )
+            )
+            actions.append(
+                (
+                    base_time + event.end_beat * 60.0 / bpm,
+                    0,
+                    diagnostic_event,
+                )
+            )
         actions.sort(key=lambda action: (action[0], action[1], action[2].event_id))
         try:
             for deadline, kind_order, event in actions:
@@ -582,8 +582,7 @@ class AudioDiagnosticSessionController:
         records = [
             record
             for record in self.capture.sequence()
-            if record.get("note_on_frame") is not None
-            and record.get("note_off_frame") is not None
+            if record.get("note_on_frame") is not None and record.get("note_off_frame") is not None
         ]
         if not records:
             raise RuntimeError("A captura não possui pares note-on/note-off renderizados.")
@@ -604,6 +603,7 @@ class AudioDiagnosticSessionController:
                     record["pitch"],
                     record["velocity"],
                     duration_seconds,
+                    _rescaled_controls(record, duration_seconds * self.scheduler.bpm / 60.0),
                 )
             )
         return tuple(events)
@@ -615,6 +615,7 @@ class AudioDiagnosticSessionController:
         pitch: int,
         velocity: int,
         duration_seconds: float,
+        controls: tuple = (),
     ) -> MusicalEvent:
         bpm = self.scheduler.bpm
         return MusicalEvent(
@@ -624,6 +625,7 @@ class AudioDiagnosticSessionController:
             velocity,
             offset_seconds * bpm / 60.0,
             duration_seconds * bpm / 60.0,
+            controls=controls,
         )
 
     def _wait_role_mute(self, muted: bool, timeout: float = 2.0) -> None:
@@ -760,9 +762,7 @@ def render_captured_sequence_wav(
                 synth.note_on(3, record["pitch"], record["velocity"])
         remaining = max(0, final_frame - cursor) + tail_frames
         if remaining:
-            _render_frames_in_blocks(
-                synth, remaining, block_frames, rendered, cancel_event
-            )
+            _render_frames_in_blocks(synth, remaining, block_frames, rendered, cancel_event)
     finally:
         synth.all_notes_off()
         synth.shutdown()
@@ -789,9 +789,7 @@ def render_captured_sequence_wav(
     for frame_start in range(0, len(scaled) // 2, block_frames):
         start = frame_start * 2
         end = min(len(scaled), (frame_start + block_frames) * 2)
-        frame_peaks.append(
-            (scaled[start], scaled[start + 1], scaled[end - 2], scaled[end - 1])
-        )
+        frame_peaks.append((scaled[start], scaled[start + 1], scaled[end - 2], scaled[end - 1]))
     boundary_deltas = [
         max(abs(current[0] - previous[2]), abs(current[1] - previous[3]))
         for previous, current in zip(frame_peaks, frame_peaks[1:])
@@ -833,3 +831,17 @@ def _render_frames_in_blocks(
         count = min(block_frames, remaining)
         output.extend(synth.render_s16(count))
         remaining -= count
+
+
+def _rescaled_controls(record: dict, replay_duration_beats: float) -> tuple:
+    """Captured control points, kept at the same fraction of the (replayed) note."""
+    original = float(record.get("duration_beats") or 0.0)
+    points = controls_from_dicts(record.get("controls"))
+    if not points or original <= 0 or replay_duration_beats <= 0:
+        return ()
+    scale = replay_duration_beats / original
+    return tuple(
+        ControlPoint(point.offset_beats * scale, point.kind, point.value, point.controller)
+        for point in points
+        if point.offset_beats * scale < replay_duration_beats
+    )

@@ -343,7 +343,13 @@ def test_common_tone_or_dominant_preparation_without_pivots():
     source = KeyContext(Note.parse("C"), "major")
     target = KeyContext(Note.parse("E"), "major")
     plan_ = plan_modulation(source, target, "chromatic_mediant", "classical", random.Random(0))
-    assert plan_.strategy in {"pivot_chord", "common_tone", "dominant_preparation"}
+    # Phase 12.1.6: C→E (4 semitones) shares the augmented triad (V+ of both keys).
+    assert plan_.strategy in {
+        "pivot_chord",
+        "common_tone",
+        "dominant_preparation",
+        "enharmonic_augmented",
+    }
 
 
 def test_trajectory_without_modulation_stays_home():
@@ -945,3 +951,241 @@ def test_genre_programs_and_drums_live_in_the_shared_gm_catalogue():
     snapshot = engine.get_genre_snapshot()
     named = [r for r in snapshot["phrase"]["roles"] if r["program_index_0_based"] is not None]
     assert all(r["program_name"] and r["program_family"] for r in named)
+
+
+# --------------------------------------------------------------------------- periods (12.1.6)
+
+
+def test_period_tails_are_deterministic_and_derived_from_the_cell():
+    from hardware_pulse.music.longform.themes import period_tails
+
+    antecedent, consequent = period_tails(THEME, FOUR)
+    assert (antecedent, consequent) == period_tails(THEME, FOUR)
+    assert antecedent.onsets == THEME.onsets
+    assert len(consequent.onsets) - 1 == len(consequent.intervals)
+    assert consequent.onsets[-1] >= FOUR.bar_ticks // 2  # cadential arrival
+
+
+def _period_phrase(seed):
+    from hardware_pulse.music.longform.themes import period_tails
+
+    antecedent, consequent = period_tails(THEME, FOUR)
+    directive = PhraseDirective(
+        cadence="authentic",
+        themes=(
+            ThemePlacement(0, THEME, "A"),
+            ThemePlacement(1, antecedent, "A.ant", continue_line=True, ending="open"),
+            ThemePlacement(2, THEME, "A"),
+            ThemePlacement(3, consequent, "A.cons", continue_line=True, ending="close"),
+        ),
+    )
+    return plan_genre_phrase(
+        genre=GENRES["classical"],
+        key=KeyContext(Note.parse("C"), "major"),
+        meter=FOUR,
+        quarter_bpm=90,
+        measures=4,
+        dims={"texture_density": 0.6, "energy": 0.5},
+        neutral=False,
+        programs={"melody": 40, "harmony": 48, "bass": 32, "pad": 48, "counter": 41},
+        rng=random.Random(seed),
+        humanize_seed=1,
+        phrase_index=0,
+        directive=directive,
+    )
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+def test_period_antecedent_ends_open_and_consequent_on_the_tonic(seed):
+    phrase = _period_phrase(seed)
+    themes = {info["label"]: info for info in phrase.melody_info["themes"]}
+    assert themes["A.ant"]["placed"] and themes["A.cons"]["placed"]
+    melody = sorted((n for n in phrase.notes if n.role == "melody"), key=lambda n: n.tick)
+    bar = FOUR.bar_ticks
+
+    def last_pitch_in(index):
+        notes = [n for n in melody if index * bar <= n.tick < (index + 1) * bar]
+        return notes[-1].pitch if notes else None
+
+    assert last_pitch_in(3) % 12 == 0  # C major tonic
+    assert last_pitch_in(1) % 12 in {2, 7}  # 2nd or 5th degree: open
+    # Continuation: the tail starts by step from the previous bar's last note.
+    first_tail = next(n for n in melody if n.tick >= bar)
+    previous = [n for n in melody if n.tick < bar][-1]
+    assert abs(first_tail.pitch - previous.pitch) <= 2
+
+
+def test_long_form_composition_states_full_periods():
+    engine = make_engine(seed=21, form="ternary")
+    plan(engine, 14)
+    log = list(engine.director.similarity_log)
+    assert engine.director.metrics["periods"] > 0
+    assert {"A.ant", "A.cons"} <= {entry["theme"] for entry in log}
+
+
+# --------------------------------------------------------------------------- modulation (12.1.6)
+
+
+def _dim7_set(root):
+    return {(root + i) % 12 for i in (0, 3, 6, 9)}
+
+
+def test_enharmonic_diminished_modulation_reinterprets_the_same_notes():
+    source = KeyContext(Note.parse("C"), "major")
+    target = KeyContext(Note.parse("Eb"), "major")  # 3 semitones: shared dim7 set
+    plan_ = plan_modulation(source, target, "chromatic_mediant", "classical", random.Random(0))
+    assert plan_.strategy == "enharmonic_diminished"
+    root, spec, device = plan_.entry_chord
+    assert spec == "dim7" and root == (target.tonic.pitch_class - 1) % 12
+    assert _dim7_set(root) == _dim7_set((source.tonic.pitch_class - 1) % 12)
+
+
+def test_enharmonic_augmented_and_common_tone_strategies():
+    source = KeyContext(Note.parse("C"), "major")
+    e_major = KeyContext(Note.parse("E"), "major")  # 4 semitones, no diatonic pivot
+    plan_ = plan_modulation(source, e_major, "chromatic_mediant", "pop", random.Random(0))
+    assert plan_.strategy == "enharmonic_augmented"
+    aug = {(plan_.entry_chord[0] + i) % 12 for i in (0, 4, 8)}
+    assert aug == {(source.tonic.pitch_class + 7 + i) % 12 for i in (0, 4, 8)}
+    a_flat = KeyContext(Note.parse("Ab"), "major")  # 8 semitones: also an aug relation
+    assert plan_modulation(source, a_flat, "chromatic_mediant", "pop", random.Random(0)).strategy
+    d_flat = KeyContext(Note.parse("Db"), "major")  # 1 semitone: common tone (F/Ab vs C/E/G?)
+    result = plan_modulation(source, d_flat, "chromatic_mediant", "pop", random.Random(0))
+    assert result.strategy in {"common_tone", "chromatic", "dominant_preparation"}
+
+
+def test_entry_chord_is_realized_as_the_first_chord_of_the_transition():
+    directive = PhraseDirective(cadence="authentic", start_degree=1, entry_chord=(2, "dim7", "x"))
+    phrase = plan_genre_phrase(
+        genre=GENRES["classical"],
+        key=KeyContext(Note.parse("Eb"), "major"),
+        meter=FOUR,
+        quarter_bpm=90,
+        measures=4,
+        dims={"texture_density": 0.6, "energy": 0.5},
+        neutral=False,
+        programs={"melody": 40, "harmony": 48, "bass": 32, "pad": 48, "counter": 41},
+        rng=random.Random(5),
+        humanize_seed=1,
+        phrase_index=0,
+        directive=directive,
+    )
+    first = phrase.slots[0].chord
+    assert first.device == "x" and first.spec == "dim7"
+    assert set(first.structure.pitch_classes) == _dim7_set(2)
+    assert phrase.harmony_info["entry_chord"]["spec"] == "dim7"
+    with pytest.raises(ValueError):
+        PhraseDirective(entry_chord=(12, "dim7", "x"))
+
+
+@pytest.mark.parametrize("transition", ["bridge", "silence"])
+def test_transition_between_compositions(transition):
+    engine = make_engine(seed=5, target_minutes=0.5, rest_bars=2, transition=transition)
+    for _ in range(40):
+        engine._plan_one()
+        if engine._rests:
+            break
+    assert engine._rests, "nenhuma pausa entre composições foi planejada"
+    rest = engine._rests[0]
+    inside = [
+        event
+        for step, events in engine._events_by_step.items()
+        if rest.start_step <= step < rest.end_step
+        for event in events
+    ]
+    if transition == "silence":
+        assert inside == []
+        return
+    assert inside and all(e.event_id.startswith("bridge") for e in inside)
+    end_beat = rest.end_step * DISPATCH_STEP_TICKS / 960
+    assert all(e.end_beat < end_beat for e in inside)  # cleared before the next piece
+    assert engine._totals["bridges"] == 1
+
+
+# --------------------------------------------------------------------------- canon (12.1.6)
+
+
+def test_strict_canon_copies_every_note_diatonically_or_falls_back():
+    from hardware_pulse.music.genres.lines import (
+        CANON_MAX_STRONG_DISSONANCE,
+        PhraseFrame,
+        compose_canon,
+    )
+
+    phrase = _period_phrase(3)
+    melody = [n for n in phrase.notes if n.role == "melody"]
+    from hardware_pulse.music.genres.lines import LineNote
+
+    line = [
+        LineNote("melody", n.tick, n.duration, n.pitch, n.velocity, "normal", "chord")
+        for n in sorted(melody, key=lambda n: n.tick)
+    ]
+    frame = PhraseFrame(
+        GENRES["classical"],
+        KeyContext(Note.parse("C"), "major"),
+        FOUR,
+        4,
+        phrase.slots,
+        {},
+        random.Random(1),
+    )
+    counter = GENRES["classical"].role("counter")
+    notes, stats = compose_canon(frame, counter, line, delay_bars=1, degrees=-7)
+    expected = [n for n in line if n.tick + FOUR.bar_ticks < frame.total_ticks]
+    assert len(notes) == len(expected)  # strict: nothing skipped
+    for source, answer in zip(expected, notes):
+        assert answer.tick == source.tick + FOUR.bar_ticks
+        assert (source.pitch - answer.pitch) % 12 == 0  # octave canon keeps pitch classes
+    assert 0.0 <= stats["ratio"] <= 1.0
+    assert CANON_MAX_STRONG_DISSONANCE == pytest.approx(1 / 3)
+
+
+def test_canon_is_requested_in_long_forms_and_reported():
+    requested = realized = fallback = 0
+    for seed in range(8):
+        engine = make_engine("classical", seed=seed, form="arc", target_minutes=4)
+        plan(engine, 24)
+        requested += engine.director.metrics["canon_requests"]
+        for planned in engine._phrases:
+            realized += planned.phrase.line_stats.get("canon_phrases", 0)
+            fallback += planned.phrase.line_stats.get("canon_fallback_dissonance", 0)
+    assert requested > 0
+    assert realized + fallback > 0  # every request is either realized or reported
+
+
+def _key_changes_within_compositions(engine, phrases: int) -> tuple[int, int]:
+    changes = 0
+    tonicized = 0
+    previous = None
+    for _ in range(phrases):
+        engine._plan_one()
+        drain(engine)
+        record = engine._phrases[-1]
+        composition = engine.director.identity.composition_id
+        key = (record.phrase.key.tonic.name, record.phrase.key.mode_name)
+        tonicized += sum(
+            d["device"] in {"tonicization", "secondary_dominant", "modal_borrowing"}
+            for d in record.phrase.reharmonization
+        )
+        if previous is not None and previous[0] == composition and previous[1] != key:
+            changes += 1
+        previous = (composition, key)
+    return changes, tonicized
+
+
+def test_local_tonicization_and_borrowing_never_change_the_key_without_modulation():
+    """12.1.6: tonicization/borrowing are phrase-local; only a planned structural
+    modulation or mode change (recorded by the director) may change the key."""
+    engine = make_engine("jazz", seed=5, allow_modulation=False)
+    changes, tonicized = _key_changes_within_compositions(engine, 60)
+    assert tonicized > 0  # local devices were really used
+    assert changes == 0
+    assert engine.director.metrics["modulation_structural_modulation"] == 0
+
+
+def test_every_key_change_is_backed_by_a_recorded_modulation():
+    engine = make_engine("classical", seed=3)
+    changes, _ = _key_changes_within_compositions(engine, 80)
+    metrics = engine.director.metrics
+    recorded = metrics["modulation_structural_modulation"] + metrics["modulation_mode_change"]
+    assert changes <= recorded

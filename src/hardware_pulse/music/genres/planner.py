@@ -25,11 +25,13 @@ from hardware_pulse.music.genres.harmony import (
     reharmonize,
 )
 from hardware_pulse.music.genres.lines import (
+    CANON_MAX_STRONG_DISSONANCE,
     LineNote,
     Motif,
     PhraseFrame,
     compose_arpeggio,
     compose_bass,
+    compose_canon,
     compose_counter,
     compose_drums,
     compose_harmony,
@@ -141,6 +143,7 @@ def plan_genre_phrase(
         rng=rng,
         cadence=plan.cadence,
         start_degree=plan.start_degree,
+        entry_chord=plan.entry_chord,
     )
     bass_spec = genre.role("bass")
     pedal = plan.pedal_pc
@@ -210,7 +213,24 @@ def plan_genre_phrase(
                 last_bass = bass_notes[-1].pitch
             notes.extend(bass_notes)
         elif spec.role == "counter":
-            if plan.counter_mode == "imitation" and melody:
+            canon_notes: list[LineNote] = []
+            if plan.counter_mode == "canon" and melody:
+                canon_notes, canon_stats = compose_canon(
+                    frame,
+                    spec,
+                    melody,
+                    delay_bars=plan.imitation_delay_bars,
+                    degrees=plan.canon_degrees,
+                )
+                if canon_notes and canon_stats["ratio"] <= CANON_MAX_STRONG_DISSONANCE:
+                    frame.count("canon_phrases")
+                    frame.count("canon_notes", len(canon_notes))
+                else:
+                    frame.count("canon_fallback_dissonance")
+                    canon_notes = []
+            if canon_notes:
+                notes.extend(canon_notes)
+            elif plan.counter_mode in {"imitation", "canon"} and melody:
                 notes.extend(
                     compose_imitation(
                         frame,

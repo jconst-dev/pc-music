@@ -56,7 +56,7 @@ export function createStudio({ refresh, getCatalog }) {
     const formStrip = el('div', { className: 'form-strip' });
     const formLabel = el('p', { className: 'muted' });
     const tensionCanvas = el('canvas', { className: 'chart', attrs: { height: 110, 'aria-label': 'Tensão estrutural e local' } });
-    const themeCanvas = el('canvas', { className: 'chart', attrs: { height: 110, 'aria-label': 'Tema principal (piano roll)' } });
+    const themeCanvas = el('canvas', { className: 'chart', attrs: { height: 110, 'aria-label': 'Tema principal: contorno relativo (altura inicial ilustrativa, não a nota tocada)' } });
     const themeInfo = el('p', { className: 'muted' });
     const transitions = el('ol', { className: 'log' });
     const lfFeedback = el('p', { className: 'feedback', attrs: { 'aria-live': 'polite' } });
@@ -134,7 +134,7 @@ export function createStudio({ refresh, getCatalog }) {
     }
 
     // ---- events
-    const rollCanvas = el('canvas', { className: 'chart tall', attrs: { height: 220, 'aria-label': 'Eventos MIDI: despachados (cheios) e planejados (contorno)' } });
+    const rollCanvas = el('canvas', { className: 'chart tall', attrs: { height: 220, 'aria-label': 'Eventos MIDI: entregues ao scheduler (cheios) e planejados (contorno)' } });
     const rollLegend = el('div', { className: 'legend' });
     const eventRows = el('div', { className: 'event-table', attrs: { role: 'table', 'aria-label': 'Últimos eventos despachados' } });
     const eventInfo = el('p', { className: 'muted' });
@@ -150,8 +150,8 @@ export function createStudio({ refresh, getCatalog }) {
         ]),
         lfCard,
         card('Tensão', { subtitle: 'estrutural (azul) e local (roxo) por frase' }, [tensionCanvas]),
-        card('Tema principal', {}, [themeCanvas, themeInfo]),
-        card('Eventos MIDI', { subtitle: 'cheio = despachado ao scheduler · contorno = planejado' }, [rollCanvas, rollLegend, eventInfo, eventRows]),
+        card('Tema principal', { subtitle: 'contorno relativo · eixo vertical não é a altura tocada' }, [themeCanvas, themeInfo]),
+        card('Eventos MIDI', { subtitle: 'contorno = planejado pelo compositor · cheio = entregue ao scheduler (não confirma renderização; ver Áudio)' }, [rollCanvas, rollLegend, eventInfo, eventRows]),
         card('Configuração de longo prazo', { subtitle: 'temporária; cada campo informa quando passa a valer' }, [settingsForm, lfFeedback]),
         card('Transições recentes', {}, [transitions]),
     ]);

@@ -519,3 +519,66 @@ def test_environment_identifies_container_scope(monkeypatch):
 
     assert environment.containerized is True
     assert environment.scope == TelemetryScope.CONTAINER
+
+
+def _two_interface_provider(names):
+    class Provider:
+        def __init__(self):
+            self.value = 100
+
+        def net_io_counters(self, *, pernic, nowrap):
+            row = {
+                "bytes_recv": self.value,
+                "bytes_sent": self.value,
+                "packets_recv": 10,
+                "packets_sent": 10,
+                "errin": 0,
+                "errout": 0,
+                "dropin": 0,
+                "dropout": 0,
+            }
+            self.value += 200
+            return {name: dict(row) for name in names}
+
+        def net_if_stats(self):
+            return {name: SimpleNamespace(isup=True, speed=1000) for name in names}
+
+    return Provider()
+
+
+def _sysfs(tmp_path, types):
+    for name, kind in types.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "type").write_text(f"{kind}\n", encoding="ascii")
+        if kind != 772:
+            (tmp_path / name / "device").mkdir()
+    return tmp_path
+
+
+def test_network_aggregate_ignores_loopback_when_one_external_interface(tmp_path) -> None:
+    root = _sysfs(tmp_path, {"lo": 772, "eth0": 1})
+    collector = NetworkCollector(_two_interface_provider(["lo", "eth0"]), sys_net_root=root)
+    collector.collect(1.0, WALL)
+    second = collector.collect(3.0, WALL)
+
+    rate = find(second, "network.aggregate.bytes_received_rate")
+    assert rate.status == MetricStatus.AVAILABLE
+    assert rate.value == 100.0
+
+
+def test_network_aggregate_still_unavailable_with_two_external_interfaces(tmp_path) -> None:
+    root = _sysfs(tmp_path, {"lo": 772, "eth0": 1, "wlan0": 1})
+    collector = NetworkCollector(
+        _two_interface_provider(["lo", "eth0", "wlan0"]), sys_net_root=root
+    )
+    batch = collector.collect(1.0, WALL)
+    assert find(batch, "network.aggregate.bytes_received").status == MetricStatus.UNAVAILABLE
+
+
+def test_network_aggregate_ignores_loopback_by_name_without_sysfs(tmp_path) -> None:
+    collector = NetworkCollector(
+        _two_interface_provider(["Loopback Pseudo-Interface 1", "Ethernet"]),
+        sys_net_root=tmp_path / "missing",
+    )
+    batch = collector.collect(1.0, WALL)
+    assert find(batch, "network.aggregate.bytes_received").status == MetricStatus.AVAILABLE

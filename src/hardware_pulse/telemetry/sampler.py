@@ -9,7 +9,7 @@ import time
 from collections import deque
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Callable, Iterable
+from typing import Callable, Iterable, NamedTuple
 
 from hardware_pulse.config import TelemetryIntervals, TelemetryPlatformOptions
 from hardware_pulse.telemetry.collectors import default_collectors
@@ -95,6 +95,10 @@ class TelemetrySampler:
         wall = self.wall_clock()
         self._snapshot_id = 0
         self._samples: dict[tuple[str, str | None], MetricSample] = {}
+        # Compact history row per current sample, built once when the sample
+        # changes and shared by every history entry while it stays current
+        # (as the MetricSample objects were shared before).
+        self._rows: dict[tuple[str, str | None], tuple] = {}
         self._capabilities = {
             collector.name: CollectorCapability(
                 collector=collector.name,
@@ -113,7 +117,13 @@ class TelemetrySampler:
             metrics=(),
             capabilities=tuple(self._capabilities.values()),
         )
-        self._history: deque[TelemetrySnapshot] = deque(maxlen=history_capacity)
+        # Compact history (Phase 12.1.2): one exact tuple per snapshot holding
+        # (snapshot_id, created_monotonic, rows), each row an exact tuple of
+        # atomic values (name, device_id, unit, status, value). CPython stops
+        # tracking such tuples after their first young collection, so the
+        # 600-entry history no longer adds ~48k MetricSample objects to every
+        # full (gen2) collection. Values are stored unchanged.
+        self._history: deque[tuple] = deque(maxlen=history_capacity)
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._threads: dict[str, threading.Thread] = {}
@@ -173,8 +183,28 @@ class TelemetrySampler:
                 capabilities=tuple(self._capabilities.values()),
             )
 
-    def get_history(self) -> tuple[TelemetrySnapshot, ...]:
-        """Return the bounded immutable history; samples are not copied per consumer."""
+    def get_history(self) -> tuple[HistorySnapshot, ...]:
+        """Bounded history as light read-only views built per call.
+
+        Each view exposes ``snapshot_id``, ``created_monotonic`` and ``metrics``
+        (``name``, ``device_id``, ``unit``, ``status``, ``value``) — the fields the
+        history consumers use. The live snapshot keeps the full ``MetricSample``.
+        """
+        with self._lock:
+            entries = tuple(self._history)
+        return tuple(
+            HistorySnapshot(snapshot_id, created, tuple(HistorySample(*row) for row in rows))
+            for snapshot_id, created, rows in entries
+        )
+
+    def get_history_entries(self) -> tuple[tuple, ...]:
+        """Raw history ``(snapshot_id, created_monotonic, rows)``; rows are immutable
+        ``(name, device_id, unit, status, value)`` tuples shared with the sampler.
+
+        Copies only the outer references (no per-metric objects), so readers that
+        need a few series can subsample before touching any row (Phase 12.1:
+        materialising every row per request held the GIL for hundreds of ms).
+        """
         with self._lock:
             return tuple(self._history)
 
@@ -384,7 +414,15 @@ class TelemetrySampler:
     def _commit_batch(self, batch: CollectorBatch, now: float, wall_time: datetime) -> None:
         with self._lock:
             for sample in batch.samples:
-                self._samples[(sample.name, sample.device_id)] = sample
+                key = (sample.name, sample.device_id)
+                self._samples[key] = sample
+                self._rows[key] = (
+                    sample.name,
+                    sample.device_id,
+                    sample.unit,
+                    sample.status.value,
+                    sample.value,
+                )
             if len(self._samples) > self.metric_capacity:
                 ordered = sorted(
                     self._samples,
@@ -396,6 +434,7 @@ class TelemetrySampler:
                 excess = len(self._samples) - self.metric_capacity
                 for key in ordered[:excess]:
                     del self._samples[key]
+                    del self._rows[key]
             for capability in batch.capabilities:
                 self._capabilities[capability.collector] = capability
             self._snapshot_id += 1
@@ -416,7 +455,13 @@ class TelemetrySampler:
                 capabilities=tuple(self._capabilities.values()),
             )
             self._latest = snapshot
-            self._history.append(snapshot)
+            self._history.append(
+                (
+                    snapshot.snapshot_id,
+                    snapshot.created_monotonic,
+                    tuple(self._rows.values()),
+                )
+            )
 
     def _log_failure(self, collector_name: str, error: Exception) -> None:
         now = self.clock()
@@ -430,3 +475,17 @@ class TelemetrySampler:
                 self._last_logged_error[collector_name] = (kind, now)
         if should_log:
             logger.warning("Coletor %s falhou (%s).", collector_name, kind)
+
+
+class HistorySample(NamedTuple):
+    name: str
+    device_id: str | None
+    unit: str
+    status: str
+    value: object
+
+
+class HistorySnapshot(NamedTuple):
+    snapshot_id: int
+    created_monotonic: float
+    metrics: tuple[HistorySample, ...]

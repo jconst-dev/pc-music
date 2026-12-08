@@ -24,6 +24,7 @@ from hardware_pulse.music.composition.models import (
     MusicalIntent,
     MusicalMemorySnapshot,
 )
+from hardware_pulse.music.controls import ControlPoint, controls_as_dicts
 from hardware_pulse.music.events import MusicalEvent
 from hardware_pulse.music.genres.lines import Motif
 from hardware_pulse.music.genres.planner import GenrePhrase, plan_genre_phrase
@@ -323,6 +324,7 @@ class GenreComposerEngine:
                             "start_beat": event.start_beat,
                             "duration_beats": event.duration_beats,
                             "articulation": event.articulation,
+                            "controls": controls_as_dicts(event.controls),
                             "step": step,
                             "status": "planned",
                         }
@@ -454,6 +456,7 @@ class GenreComposerEngine:
                 channel_volume=volume,
                 channel_pan=pan,
                 channel_expression=note.expression,
+                controls=_note_controls(note),
             )
             self._events_by_step.setdefault(step, []).append(event)
             self._role_notes[note.role] += 1
@@ -610,7 +613,10 @@ class GenreComposerEngine:
                         "program_index_0_based": phrase.programs.get(spec.role),
                         "program_name": _program_name(phrase.programs.get(spec.role)),
                         "program_family": _program_family(phrase.programs.get(spec.role)),
-                        "program_verified": False,
+                        # The composer cannot see the synth; the effective preset per
+                        # channel is joined in /api/mixer (effective_program, match).
+                        "program_verified": None,
+                        "program_verification": "ver /api/mixer: effective_program",
                         "active": spec.role in phrase.formation.active_roles,
                     }
                     for spec in profile.roles
@@ -700,3 +706,12 @@ class GenreComposerEngine:
                 failures=self._failures,
                 bpm=self.bpm,
             )
+
+
+def _note_controls(note) -> tuple[ControlPoint, ...]:
+    """Tick-offset gestures → beat-offset ControlPoints inside the (final) note."""
+    return tuple(
+        ControlPoint(offset / TICKS_PER_QUARTER, kind, value, controller)
+        for offset, kind, value, controller in note.controls
+        if offset < note.duration
+    )

@@ -568,6 +568,15 @@ def place_theme(
     if options:
         anchor = min(options, key=lambda pitch: (abs(pitch - reference), pitch))
     scale_pcs = set(frame.scale_pcs())
+    continues = getattr(placement, "continue_line", False) and (before or previous_pitch)
+    if continues:
+        # Period tail: start by step from the previous note, not from a chord root.
+        first = motif.intervals[0] if motif.intervals else 0
+        step = 1 if first >= 0 else -1
+        scale_line = _scale_pitches(frame, (register[0] - 12, register[1] + 12))
+        nearest = min(scale_line, key=lambda pitch: (abs(pitch - reference), pitch))
+        index = scale_line.index(nearest)
+        anchor = scale_line[max(0, min(len(scale_line) - 1, index + step))]
     degree_shift = getattr(placement, "degree_shift", 0)
     if degree_shift:
         scale = _scale_pitches(frame, (register[0] - 12, register[1] + 12))
@@ -585,6 +594,24 @@ def place_theme(
                     candidate += shift
                     break
         pitches.append(candidate)
+    ending = getattr(placement, "ending", "free")
+    if ending != "free" and len(pitches) >= 2:
+        ordered_scale = frame.scale_pcs()
+        targets = (
+            {ordered_scale[0]}
+            if ending == "close"
+            else {ordered_scale[1], ordered_scale[4]}
+            if len(ordered_scale) >= 5
+            else set()
+        )
+        if targets:
+            last = pitches[-1]
+            goal = min(
+                (p for p in range(last - 7, last + 8) if p % 12 in targets),
+                key=lambda p: (abs(p - last), p),
+            )
+            pitches[-1] = goal
+            frame.count(f"period_{ending}_endings")
     slack = 7 if getattr(placement, "octave_shift", 0) else 2
     while max(pitches) > register[1] + slack:
         pitches = [p - 12 for p in pitches]
@@ -1158,6 +1185,74 @@ def compose_imitation(
         )
     frame.count("imitation_notes", len(notes))
     return notes
+
+
+CANON_MAX_STRONG_DISSONANCE = 1 / 3
+
+
+def compose_canon(
+    frame: PhraseFrame,
+    spec: RoleSpec,
+    melody: list[LineNote],
+    *,
+    delay_bars: int = 1,
+    degrees: int = -7,
+) -> tuple[list[LineNote], dict[str, float]]:
+    """Strict canon (Phase 12.1.6): every melody note, same rhythm, delayed.
+
+    Each pitch is moved ``degrees`` scale steps (diatonic transposition, so the
+    answer stays in the key and keeps the melodic shape); no note is skipped or
+    altered, which is what distinguishes it from ``compose_imitation``. The
+    strong-beat dissonance ratio against the sounding melody is measured and
+    returned; the caller falls back to bounded imitation above
+    ``CANON_MAX_STRONG_DISSONANCE`` instead of claiming a canon that clashes.
+    Fugue and invertible counterpoint are not generated.
+    """
+    meter = frame.meter
+    delay = max(1, delay_bars) * meter.bar_ticks
+    scale = _scale_pitches(frame, (0, 127))
+    by_time = sorted(melody, key=lambda n: n.tick)
+    notes: list[LineNote] = []
+    for source in by_time:
+        tick = source.tick + delay
+        if tick >= frame.total_ticks:
+            break
+        nearest = min(range(len(scale)), key=lambda i: abs(scale[i] - source.pitch))
+        target = nearest + degrees
+        if not 0 <= target < len(scale):
+            return [], {"strong": 0, "dissonant": 0, "ratio": 1.0}
+        pitch = scale[target]
+        duration = min(source.duration, frame.total_ticks - tick)
+        notes.append(
+            LineNote(
+                spec.role,
+                tick,
+                max(60, duration),
+                pitch,
+                _velocity(frame, 0.5, 0.45),
+                "legato",
+                "canon",
+            )
+        )
+    # Whole-canon octave placement keeps the shape (never per-note folding).
+    if notes:
+        low, high = spec.register
+        while max(n.pitch for n in notes) > high + 2:
+            notes = [replace(n, pitch=n.pitch - 12) for n in notes]
+        while min(n.pitch for n in notes) < low - 2:
+            notes = [replace(n, pitch=n.pitch + 12) for n in notes]
+    strong = dissonant = 0
+    for note in notes:
+        if meter.accent_weight(note.tick % meter.bar_ticks) < 0.72:
+            continue
+        sounding = [n for n in by_time if n.tick <= note.tick < n.end]
+        if not sounding:
+            continue
+        strong += 1
+        if abs(sounding[-1].pitch - note.pitch) % 12 in {1, 2, 6, 10, 11}:
+            dissonant += 1
+    ratio = dissonant / strong if strong else 0.0
+    return notes, {"strong": strong, "dissonant": dissonant, "ratio": round(ratio, 3)}
 
 
 def compose_counter(frame: PhraseFrame, spec: RoleSpec, melody: list[LineNote]) -> list[LineNote]:

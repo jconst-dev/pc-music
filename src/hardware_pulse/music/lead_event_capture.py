@@ -11,6 +11,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from typing import Any
 
+from hardware_pulse.music.controls import controls_as_dicts
 from hardware_pulse.music.events import MusicalEvent
 
 MAX_CAPTURE_EVENTS = 8192
@@ -172,6 +173,7 @@ class LeadEventCapture:
                             ),
                             "requested_bank": getattr(event, "midi_bank", None),
                             "articulation": getattr(event, "articulation", None),
+                            "controls": controls_as_dicts(getattr(event, "controls", ())),
                             "program_at_capture": self._capture_program,
                             "pitch": event.pitch,
                             "velocity": event.velocity,

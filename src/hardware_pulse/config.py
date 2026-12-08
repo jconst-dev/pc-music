@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
@@ -520,6 +520,9 @@ class LongFormConfig:
     new_compositions: bool = True
     rest_bars: int = 2
     theme_capacity: int = 12
+    # Between compositions: "bridge" holds the final tonic dyad softly on the
+    # pad across the rest (musical link); "silence" keeps the plain pause.
+    transition: str = "bridge"
 
     def __post_init__(self) -> None:
         from hardware_pulse.music.longform.forms import FormKind
@@ -554,6 +557,8 @@ class LongFormConfig:
             raise ConfigurationError("PC_MUSIC_LONGFORM_REST_BARS deve estar entre 0 e 8.")
         if not 3 <= self.theme_capacity <= 32:
             raise ConfigurationError("PC_MUSIC_LONGFORM_THEME_CAPACITY deve estar entre 3 e 32.")
+        if self.transition not in {"bridge", "silence"}:
+            raise ConfigurationError("PC_MUSIC_LONGFORM_TRANSITION deve ser bridge ou silence.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -568,9 +573,14 @@ class AppConfig:
     audio_channels: int = 2
     audio_queue_blocks: int = 4
     audio_prebuffer_blocks: int = 1
+    sequencer_lookahead_ms: int = 60
+    # None disables persistence (direct construction, tests); from_env enables it.
+    preferences_path: Path | None = None
     audio_master_volume: float = 0.25
     audio_effects_enabled: bool = True
     audio_diagnostics_enabled: bool = False
+    audio_record_path: Path | None = None
+    audio_record_max_seconds: float = 3900.0
     sample_rate: int = 44100
     buffer_size: int = 512
     telemetry_interval_seconds: float = 1.0
@@ -579,7 +589,7 @@ class AppConfig:
     musical_mapping: MusicalMappingConfig = MusicalMappingConfig()
     composition: CompositionConfig = CompositionConfig()
     orchestration: OrchestrationConfig = OrchestrationConfig()
-    genres: GenreConfig = GenreConfig()
+    genres: GenreConfig = field(default_factory=GenreConfig)
     longform: LongFormConfig = LongFormConfig()
     logging_level: str = "INFO"
     music: MusicConfig = MusicConfig()
@@ -603,6 +613,10 @@ class AppConfig:
             raise ConfigurationError("PC_MUSIC_SAMPLE_RATE deve estar entre 8000 e 192000 Hz.")
         if not 64 <= self.buffer_size <= 8192:
             raise ConfigurationError("PC_MUSIC_BUFFER_SIZE deve estar entre 64 e 8192 frames.")
+        if not 1.0 <= self.audio_record_max_seconds <= 4 * 3600.0:
+            raise ConfigurationError(
+                "PC_MUSIC_AUDIO_RECORD_MAX_SECONDS deve estar entre 1 e 14400."
+            )
         if not isinstance(self.audio_backend, str) or self.audio_backend not in {
             "pcm",
             "disabled",
@@ -623,6 +637,14 @@ class AppConfig:
         ):
             raise ConfigurationError(
                 "PC_MUSIC_AUDIO_PREBUFFER_BLOCKS deve estar entre 1 e AUDIO_QUEUE_BLOCKS."
+            )
+        if (
+            isinstance(self.sequencer_lookahead_ms, bool)
+            or not isinstance(self.sequencer_lookahead_ms, int)
+            or not 0 <= self.sequencer_lookahead_ms <= 500
+        ):
+            raise ConfigurationError(
+                "PC_MUSIC_SEQUENCER_LOOKAHEAD_MS deve ser inteiro entre 0 e 500."
             )
         if (
             isinstance(self.audio_master_volume, bool)
@@ -715,6 +737,7 @@ class AppConfig:
             audio_channels = int(values.get("PC_MUSIC_AUDIO_CHANNELS", "2"))
             audio_queue_blocks = int(values.get("PC_MUSIC_AUDIO_QUEUE_BLOCKS", "4"))
             audio_prebuffer_blocks = int(values.get("PC_MUSIC_AUDIO_PREBUFFER_BLOCKS", "1"))
+            sequencer_lookahead_ms = int(values.get("PC_MUSIC_SEQUENCER_LOOKAHEAD_MS", "60"))
             audio_master_volume = float(values.get("PC_MUSIC_AUDIO_MASTER_VOLUME", "0.25"))
             audio_effects_enabled = _parse_bool(
                 values.get("PC_MUSIC_AUDIO_EFFECTS_ENABLED", "true"),
@@ -812,6 +835,7 @@ class AppConfig:
                 new_compositions=flag("PC_MUSIC_LONGFORM_NEW_COMPOSITIONS", "true"),
                 rest_bars=int(values.get("PC_MUSIC_LONGFORM_REST_BARS", "2")),
                 theme_capacity=int(values.get("PC_MUSIC_LONGFORM_THEME_CAPACITY", "12")),
+                transition=values.get("PC_MUSIC_LONGFORM_TRANSITION", "bridge").strip().lower(),
             )
             telemetry_names = {
                 "cpu_seconds": "CPU",
@@ -958,9 +982,13 @@ class AppConfig:
             audio_channels=audio_channels,
             audio_queue_blocks=audio_queue_blocks,
             audio_prebuffer_blocks=audio_prebuffer_blocks,
+            sequencer_lookahead_ms=sequencer_lookahead_ms,
+            preferences_path=_preferences_path(values.get("PC_MUSIC_PREFERENCES_FILE"), root),
             audio_master_volume=audio_master_volume,
             audio_effects_enabled=audio_effects_enabled,
             audio_diagnostics_enabled=audio_diagnostics_enabled,
+            audio_record_path=_resolve_path(values.get("PC_MUSIC_AUDIO_RECORD_PATH"), root),
+            audio_record_max_seconds=float(values.get("PC_MUSIC_AUDIO_RECORD_MAX_SECONDS", "3900")),
             sample_rate=sample_rate,
             buffer_size=buffer_size,
             telemetry_interval_seconds=telemetry_interval,
@@ -1015,3 +1043,21 @@ def _parse_bool(value: str, name: str) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ConfigurationError(f"{name} precisa ser true/false, yes/no, on/off ou 1/0.")
+
+
+def default_preferences_path() -> Path:
+    """Per-user state location: %LOCALAPPDATA% on Windows, XDG state dir elsewhere."""
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        base = Path(os.environ["LOCALAPPDATA"])
+    else:
+        base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return base / "hardware-pulse" / "preferences.json"
+
+
+def _preferences_path(value: str | None, root: Path) -> Path | None:
+    """PC_MUSIC_PREFERENCES_FILE: unset → default location; "off" → disabled."""
+    if value is None or not value.strip():
+        return default_preferences_path()
+    if value.strip().lower() in {"off", "none", "disabled"}:
+        return None
+    return _resolve_path(value, root)

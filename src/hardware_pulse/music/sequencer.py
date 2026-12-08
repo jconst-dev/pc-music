@@ -23,8 +23,19 @@ class SequencerSnapshot:
     next_step: int
 
 
+DEFAULT_LOOKAHEAD_SECONDS = 0.06
+
+
 class CompositionSequencer:
-    """Generate one current step at a time against absolute monotonic deadlines."""
+    """Hand 16th-note steps to the scheduler ahead of their absolute deadlines.
+
+    With ``lookahead_seconds == 0`` (the original Phase 7–12 behaviour) a step
+    is produced only when it is already due, so events at the start of a step
+    reach the scheduler at or after their deadline and any stall of this thread
+    becomes dispatch lateness. A small lookahead lets the scheduler, which waits
+    on exact deadlines in its own thread, dispatch on time. Steps whose beat has
+    already passed are still skipped, never played late in a burst.
+    """
 
     def __init__(
         self,
@@ -34,7 +45,16 @@ class CompositionSequencer:
         clock: MonotonicClock | None = None,
         after_step: Callable[[], None] | None = None,
         event_observer: Callable[[tuple[MusicalEvent, ...], int, Any], None] | None = None,
+        lookahead_seconds: float = 0.0,
     ) -> None:
+        if (
+            isinstance(lookahead_seconds, bool)
+            or not isinstance(lookahead_seconds, (int, float))
+            or not math.isfinite(lookahead_seconds)
+            or not 0.0 <= lookahead_seconds <= 0.5
+        ):
+            raise ValueError("lookahead_seconds deve estar entre 0 e 0,5 s.")
+        self.lookahead_seconds = float(lookahead_seconds)
         self.composer = composer
         self.scheduler = scheduler
         self.clock = clock or scheduler.clock
@@ -77,16 +97,24 @@ class CompositionSequencer:
             self.scheduler.set_bpm(current_bpm)
 
         beat_position = max(0.0, self.scheduler.beat_at_time(instant))
-        due_step = math.floor(beat_position * 4 + 1e-9)
-        if due_step < self._next_step:
+        current_step = math.floor(beat_position * 4 + 1e-9)
+        lookahead_beats = self.lookahead_seconds * self.scheduler.bpm / 60.0
+        horizon_step = math.floor((beat_position + lookahead_beats) * 4 + 1e-9)
+        if horizon_step < self._next_step:
             return 0
 
-        skipped = due_step - self._next_step
-        if skipped:
+        skipped = current_step - self._next_step
+        if skipped > 0:
             self.composer.skip_steps(skipped)
             self._steps_skipped += skipped
-            self._next_step = due_step
+            self._next_step = current_step
 
+        produced = 0
+        while self._next_step <= horizon_step:
+            produced += self._produce_step_locked()
+        return produced
+
+    def _produce_step_locked(self) -> int:
         absolute_step = self._next_step
         events = self.composer.get_next_step(absolute_step % 16)
         if self.event_observer is not None:
@@ -132,7 +160,7 @@ class CompositionSequencer:
                     self._condition.wait(timeout=0.1)
                     continue
             self.produce_due_step()
-            deadline = self.scheduler.time_at_beat(self._next_step / 4)
+            deadline = self.scheduler.time_at_beat(self._next_step / 4) - self.lookahead_seconds
             timeout = max(0.0, deadline - self.clock.monotonic())
             with self._condition:
                 if not self._paused and not stop_event.is_set():

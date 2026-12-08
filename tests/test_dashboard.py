@@ -12,13 +12,6 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
-from tests.test_api import StubMonitor
-from tests.test_audio_runtime import (
-    FakeEffects,
-    FakeNativeSynth,
-    FakeProcessor,
-    FakeSoundDevice,
-)
 
 import hardware_pulse.audio.audio_engine as audio_engine_module
 from hardware_pulse.api.dashboard import (
@@ -44,6 +37,13 @@ from hardware_pulse.music.longform import LongFormComposerEngine
 from hardware_pulse.music.mixer import LineMixer, MixerError
 from hardware_pulse.music.playback import PlaybackController
 from hardware_pulse.telemetry.models import MetricStatus
+from test_api import StubMonitor
+from test_audio_runtime import (
+    FakeEffects,
+    FakeNativeSynth,
+    FakeProcessor,
+    FakeSoundDevice,
+)
 
 # --------------------------------------------------------------------------- helpers
 
@@ -656,6 +656,15 @@ def test_performance_route_marks_first_cpu_reading_as_warming_up(genre_app) -> N
     second = call(app, "GET", "/api/performance")
     assert second["process"]["cpu_status"] == "AVAILABLE"
     assert second["process"]["rss_bytes"] > 0
+    assert set(second["event_counters"]) >= {
+        "accepted",
+        "dropped_late",
+        "dispatched",
+        "applied_to_synth",
+        "rendered",
+        "consumed_by_device",
+        "semantics",
+    }
 
 
 # --------------------------------------------------------------------------- long form
@@ -716,3 +725,41 @@ def test_longform_routes(genre_app) -> None:
     assert call(app, "POST", "/api/genre/cancel")["cancelled"] is False
     settings = call(app, "GET", "/api/settings")
     assert settings["longform_runtime"]["rest_bars"] == 4
+
+
+def test_pcm_analysis_does_not_cancel_anti_phase_stereo() -> None:
+    import numpy as np
+
+    rate = 44100
+    t = np.arange(2048) / rate
+    tone = (0.5 * np.sin(2 * np.pi * 1000 * t)).astype(np.float32)
+    anti = np.column_stack([tone, -tone]).astype(np.float32).tobytes()
+    result = pcm_analysis(
+        {"sample_rate": rate, "blocks": ((0.0, anti, 2),), "levels": (), "clipped_samples": 0}
+    )
+    assert result["available"] is True
+    assert result["channels"] == 2
+    assert result["peak"] == pytest.approx(0.5, abs=0.01)
+    assert result["rms"] == pytest.approx(0.5 / np.sqrt(2), abs=0.01)
+    assert result["stereo_correlation"] == pytest.approx(-1.0, abs=1e-3)
+    loudest = max(result["spectrum"], key=lambda band: band["db"] or -999)
+    assert loudest["low_hz"] <= 1000 < loudest["high_hz"]
+    assert loudest["db"] > -20
+    assert max(result["waveform"]["max"]) == pytest.approx(0.5, abs=0.01)
+
+
+def test_mixer_joins_effective_program_without_guessing() -> None:
+    from hardware_pulse.music.mixer import _matches
+
+    requested = {"program_index_0_based": 33}
+    assert _matches(None, {"program_index_0_based": 33}) is None
+    assert _matches(requested, None) is None
+    assert _matches(requested, {"program_index_0_based": 33, "verified": True, "available": True})
+    assert (
+        _matches(requested, {"program_index_0_based": 0, "verified": True, "available": True})
+        is False
+    )
+    assert (
+        _matches(requested, {"program_index_0_based": 33, "verified": False, "available": True})
+        is False
+    )

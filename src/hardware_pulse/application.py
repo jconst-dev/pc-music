@@ -158,6 +158,19 @@ class ApplicationRuntime:
         setattr(self.composer, "event_timeline", self.event_timeline)
         setattr(self.composer, "line_mixer", self.line_mixer)
         setattr(self.composer, "playback_controller", self.playback)
+        # Phase 12.1.8: persisted dashboard preferences, applied over config defaults.
+        self.preferences = None
+        self.preferences_applied: dict | None = None
+        if config.preferences_path is not None:
+            from hardware_pulse.preferences import PreferencesStore, apply_preferences
+
+            self.preferences = PreferencesStore(config.preferences_path)
+            self.preferences.load()
+            self.preferences_applied = apply_preferences(
+                self.preferences, audio=audio, mixer=self.line_mixer, composer=composer
+            )
+            setattr(self.composer, "preferences_store", self.preferences)
+            setattr(self.composer, "preferences_applied", self.preferences_applied)
         self.event_diagnostics = (
             MusicalEventDiagnostics() if config.audio_diagnostics_enabled else None
         )
@@ -235,6 +248,7 @@ class ApplicationRuntime:
             sequencer_options: dict[str, Any] = {
                 "after_step": self._update_for_next_step,
                 "event_observer": self._observe_musical_events,
+                "lookahead_seconds": self.config.sequencer_lookahead_ms / 1000,
             }
             self.sequencer = self.sequencer_factory(
                 self.composer, self.scheduler, **sequencer_options

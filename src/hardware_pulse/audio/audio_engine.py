@@ -106,12 +106,22 @@ class AudioEngine:
         self._synthesis_ms: deque[float] = deque(maxlen=4096)
         self._dsp_ms: deque[float] = deque(maxlen=4096)
         self._command_to_render_ms: deque[float] = deque(maxlen=4096)
-        self._pending_event_commands: deque[tuple[float, float]] = deque(maxlen=2048)
+        self._pending_event_commands: deque[tuple[float, float, bool]] = deque(maxlen=2048)
+        # Event lifecycle counters (Phase 12.1): applied = handed to the synth
+        # (note_on executed, not suppressed); rendered = included in a PCM block
+        # that was synthesised; consumed = that block's frames were pulled by the
+        # device callback (marks bounded; older marks count as consumed).
+        self._note_ons_applied = 0
+        self._note_ons_rendered = 0
+        self._note_on_render_marks: deque[int] = deque(maxlen=4096)
         self._command_queue_wait_ms: deque[float] = deque(maxlen=4096)
         self._maximum_quantization_error_frames = 0
         self._maximum_render_deadline_lateness_frames = 0
         self._command_queue_high_water = 0
         self._suppressed_note_ons = 0
+        self._control_changes_applied = 0
+        self._pitch_bends_applied = 0
+        self._pitch_bends_unsupported = 0
         self._suppressed_note_ons_by_instrument = {name: 0 for name in CHANNEL_FOR_INSTRUMENT}
         self._role_mutes = {name: False for name in CHANNEL_FOR_INSTRUMENT}
         self._input_full_scale_samples = 0
@@ -124,6 +134,10 @@ class AudioEngine:
         self._program_fallback_by_channel: dict[int, tuple[tuple[int, int], tuple[int, int]]] = {}
         self._requested_program_by_channel: dict[int, tuple[int, int]] = {}
         self._requested_controls_by_channel: dict[int, tuple[int, int, int]] = {}
+        # Mixer overrides (Phase 12.1.4): applied immediately as CC7/CC10 and to
+        # every later per-event channel_controls, so event values never undo them.
+        self._mix_overrides: dict[int, tuple[int | None, int | None]] = {}
+        self._event_controls_by_channel: dict[int, tuple[int, int, int]] = {}
         self._channel_controls_cache: dict[int, tuple[int, int, int]] = {}
         self._program_change_blocked = 0
         self._midi_event_observer: Any | None = None
@@ -172,6 +186,18 @@ class AudioEngine:
             on_buffer_space=self._buffer_space_event.set,
             record_anomalies=self.config.audio_diagnostics_enabled,
         )
+        record_path = getattr(self.config, "audio_record_path", None)
+        if record_path is not None:
+            from hardware_pulse.audio.recorder import DeviceStreamRecorder
+
+            self._recorder = DeviceStreamRecorder(
+                record_path,
+                audio_format.sample_rate,
+                audio_format.channels,
+                max_seconds=self.config.audio_record_max_seconds,
+            )
+            self._recorder.start()
+            self._callback.recorder = self._recorder
         self._commands = queue.Queue(maxsize=4096)
         get_programs = getattr(self._native_synth, "get_channel_programs", None)
         self._program_info = get_programs() if callable(get_programs) else {}
@@ -321,6 +347,32 @@ class AudioEngine:
             deadline=deadline,
         )
 
+    def send_control_at(
+        self,
+        channel: int,
+        kind: str,
+        controller: int | None,
+        value: int,
+        deadline: float,
+        dispatched_at: float,
+    ) -> None:
+        """Queue one note-attached control point (CC or pitch bend) on the synth owner."""
+        self._validate_dispatch_times(deadline, dispatched_at)
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError("channel deve estar entre 0 e 15.")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("value deve ser inteiro.")
+        if kind == "cc":
+            if controller not in {1, 5, 11, 64, 65} or not 0 <= value <= 127:
+                raise ValueError("CC fora da lista permitida ou do intervalo 0–127.")
+            self._submit_or_compat(("cc", channel, controller, value), deadline=deadline)
+        elif kind == "pitch_bend":
+            if controller is not None or not -8192 <= value <= 8191:
+                raise ValueError("pitch bend deve estar entre -8192 e 8191.")
+            self._submit_or_compat(("bend", channel, value), deadline=deadline)
+        else:
+            raise ValueError("kind deve ser cc ou pitch_bend.")
+
     def stop_musical_event_at(self, event: Any, deadline: float, dispatched_at: float) -> None:
         """Queue one event's note-off with the same identity used by its note-on."""
         self._validate_dispatch_times(deadline, dispatched_at)
@@ -332,6 +384,27 @@ class AudioEngine:
 
     def set_midi_event_observer(self, observer: Any | None) -> None:
         self._midi_event_observer = observer
+
+    def device_recording(self) -> dict[str, Any] | None:
+        recorder = getattr(self, "_recorder", None)
+        return None if recorder is None else recorder.snapshot()
+
+    def event_lifecycle_counters(self) -> dict[str, int | None]:
+        """note_on counts after the scheduler: applied → rendered → consumed."""
+        applied = getattr(self, "_note_ons_applied", 0)
+        rendered = getattr(self, "_note_ons_rendered", 0)
+        callback = getattr(self, "_callback", None)
+        if callback is None:
+            consumed = None
+        else:
+            played = callback.frames_consumed
+            marks = list(getattr(self, "_note_on_render_marks", ()))
+            consumed = rendered - sum(1 for mark in marks if mark > played)
+        return {
+            "note_ons_applied": applied,
+            "note_ons_rendered": rendered,
+            "note_ons_consumed": consumed,
+        }
 
     def set_orchestration_program_observer(self, observer: Any | None) -> None:
         self._orchestration_program_observer = observer
@@ -580,6 +653,10 @@ class AudioEngine:
                 "wait_p95_ms": queue_wait[2],
                 "wait_max_ms": queue_wait[3],
                 "suppressed_note_ons": self._suppressed_note_ons,
+                **self.event_lifecycle_counters(),
+                "control_changes_applied": self._control_changes_applied,
+                "pitch_bends_applied": self._pitch_bends_applied,
+                "pitch_bends_unsupported": self._pitch_bends_unsupported,
             },
             "render_timing": {
                 "maximum_deadline_lateness_frames": self._maximum_render_deadline_lateness_frames,
@@ -872,6 +949,9 @@ class AudioEngine:
                 self._stream.stop()
             except Exception:
                 logger.debug("Falha ao parar o stream de áudio.", exc_info=True)
+        recorder = getattr(self, "_recorder", None)
+        if recorder is not None:
+            recorder.stop()
             try:
                 self._stream.close()
             except Exception:
@@ -886,6 +966,59 @@ class AudioEngine:
             if self._state != AudioPipelineState.FAILED:
                 self._state = AudioPipelineState.STOPPED
 
+    def _apply_mix_override(self, command: tuple[Any, ...]) -> tuple[Any, ...]:
+        overrides = getattr(self, "_mix_overrides", None)
+        if overrides is None:  # engine built without __init__ (legacy adapters/tests)
+            return command
+        _, channel, volume, pan, expression = command
+        with self._state_lock:
+            self._event_controls_by_channel[channel] = (volume, pan, expression)
+            override = overrides.get(channel)
+        if override is None:
+            return command
+        return (
+            "channel_controls",
+            channel,
+            volume if override[0] is None else override[0],
+            pan if override[1] is None else override[1],
+            expression,
+        )
+
+    def set_channel_mix_override(self, channel: int, volume: int | None, pan: int | None) -> None:
+        """Mixer volume/pan for a channel, applied now (sustained notes included).
+
+        Sent through the synth-owner command queue as CC7/CC10; later per-event
+        channel controls keep the override. ``None`` for both clears it and the
+        channel returns to the last values requested by events.
+        """
+        if isinstance(channel, bool) or not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError("channel deve estar entre 0 e 15.")
+        for name, value in (("volume", volume), ("pan", pan)):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 127
+            ):
+                raise ValueError(f"{name} deve estar entre 0 e 127.")
+        with self._state_lock:
+            if volume is None and pan is None:
+                self._mix_overrides.pop(channel, None)
+            else:
+                self._mix_overrides[channel] = (volume, pan)
+            # Force the next per-event controls through the queue again.
+            self._requested_controls_by_channel.pop(channel, None)
+            last = self._event_controls_by_channel.get(channel)
+        if volume is None and pan is None:
+            if last is not None:
+                self._submit_or_compat(("channel_controls", channel, *last))
+            return
+        if volume is not None:
+            self._submit_or_compat(("cc", channel, 7, volume))
+        if pan is not None:
+            self._submit_or_compat(("cc", channel, 10, pan))
+
+    def mix_overrides(self) -> dict[int, tuple[int | None, int | None]]:
+        with self._state_lock:
+            return dict(self._mix_overrides)
+
     def _submit_or_compat(self, command: tuple[Any, ...], *, deadline: float | None = None) -> None:
         if getattr(getattr(self, "config", None), "audio_backend", "pcm") == "disabled":
             return
@@ -893,6 +1026,9 @@ class AudioEngine:
             raise AudioInitializationError("O backend de áudio já foi encerrado.")
         commands = getattr(self, "_commands", None)
         kind, *arguments = command
+        if kind == "channel_controls":
+            command = self._apply_mix_override(command)
+            arguments = list(command[1:])
         if commands is None:
             # Preserve the legacy synchronous adapter used by callers that construct
             # an engine without starting the PCM worker.
@@ -949,6 +1085,11 @@ class AudioEngine:
                 channel=channel,
                 controller=controller,
                 value=value,
+            )
+        elif kind == "bend":
+            channel, value = arguments
+            synth_command = AudioSynthCommand(
+                "pitch_bend", now, command_deadline, channel=channel, value=value
             )
         elif kind == "channel_mute":
             channel, muted, *instrument_names = arguments
@@ -1013,12 +1154,15 @@ class AudioEngine:
             self.fs.noteoff(*arguments)
         elif kind == "cc":
             self.fs.cc(*arguments)
+        elif kind == "bend":
+            self.fs.pitch_bend(*arguments)
         elif kind == "all_off":
             for channel in sorted(set(self.instruments.values())):
                 self.fs.cc(channel, 123, 0)
         elif kind == "channel_mute":
             channel, muted, *instrument_names = arguments
             if muted:
+                self.fs.cc(channel, 64, 0)  # sustained notes would keep sounding
                 for active_channel, pitch in tuple(self._active_notes):
                     if active_channel == channel:
                         self.fs.noteoff(channel, pitch)
@@ -1081,8 +1225,12 @@ class AudioEngine:
                 self._buffer.push(processed.block)
                 if self._current_target_controls().muted:
                     self._fade_complete_event.set()
+                block_end_frame = self._frames_produced + self.config.buffer_size
                 while self._pending_event_commands:
-                    submitted_at, deadline = self._pending_event_commands.popleft()
+                    submitted_at, deadline, is_note_on = self._pending_event_commands.popleft()
+                    if is_note_on:
+                        self._note_ons_rendered += 1
+                        self._note_on_render_marks.append(block_end_frame)
                     self._command_to_render_ms.append(
                         max(0.0, generated_at - submitted_at) * 1000.0
                     )
@@ -1179,7 +1327,8 @@ class AudioEngine:
                     continue
                 synth.note_on(channel, pitch, velocity)
                 self._active_notes.add((channel, pitch))
-                self._pending_event_commands.append((submitted_at, deadline))
+                self._note_ons_applied = getattr(self, "_note_ons_applied", 0) + 1
+                self._pending_event_commands.append((submitted_at, deadline, True))
                 self._notify_midi_event("note_on", command, applied_at=time.monotonic())
             elif kind == "note_off":
                 channel, pitch = command.channel, command.pitch
@@ -1187,7 +1336,7 @@ class AudioEngine:
                 if applied:
                     synth.note_off(channel, pitch)
                     self._active_notes.discard((channel, pitch))
-                self._pending_event_commands.append((submitted_at, deadline))
+                self._pending_event_commands.append((submitted_at, deadline, False))
                 self._notify_midi_event(
                     "note_off",
                     command,
@@ -1195,11 +1344,25 @@ class AudioEngine:
                     applied_at=time.monotonic(),
                 )
             elif kind == "control_change":
+                if command.channel in getattr(self, "_channel_mutes", set()) and (
+                    command.controller == 64 and command.value > 0
+                ):
+                    continue  # a muted channel never re-engages the pedal
                 synth.control_change(command.channel, command.controller, command.value)
+                self._control_changes_applied = getattr(self, "_control_changes_applied", 0) + 1
+            elif kind == "pitch_bend":
+                bend = getattr(synth, "pitch_bend", None)
+                if callable(bend):
+                    bend(command.channel, command.value)
+                    self._pitch_bends_applied = getattr(self, "_pitch_bends_applied", 0) + 1
+                else:
+                    self._pitch_bends_unsupported = getattr(self, "_pitch_bends_unsupported", 0) + 1
             elif kind == "channel_mute":
                 channel = command.channel
                 muted = bool(command.value)
                 if muted:
+                    # Release the pedal first: CC64 down would keep released notes sounding.
+                    synth.control_change(channel, 64, 0)
                     for active_channel, pitch in tuple(self._active_notes):
                         if active_channel == channel:
                             synth.note_off(channel, pitch)

@@ -7,6 +7,7 @@ import time
 from collections import Counter, deque
 from typing import Any
 
+from hardware_pulse.music.controls import controls_as_dicts
 from hardware_pulse.music.events import MusicalEvent
 
 
@@ -49,6 +50,7 @@ class EventTimeline:
                         "start_beat": event.start_beat,
                         "duration_beats": event.duration_beats,
                         "articulation": event.articulation,
+                        "controls": controls_as_dicts(event.controls),
                         "program_index_0_based": event.program_index_0_based,
                         "step": absolute_step,
                         "dispatched_monotonic": now,

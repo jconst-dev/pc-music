@@ -41,6 +41,7 @@ class PCMOutputCallback:
         self._record_anomalies = record_anomalies
         self._current: PCMBlock | None = None
         self._offset_frames = 0
+        self.recorder: Any | None = None  # DeviceStreamRecorder (diagnostic, off by default)
 
     @property
     def queued_frames(self) -> int:
@@ -104,6 +105,8 @@ class PCMOutputCallback:
                     self._previous_sequence = self._current.sequence
                     self._current = None
                     self._offset_frames = 0
+            if self.recorder is not None:
+                self.recorder.offer(target, frames)
         except Exception:
             self.callback_errors += 1
             self._record_anomaly("callback_error")

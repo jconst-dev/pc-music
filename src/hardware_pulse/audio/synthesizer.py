@@ -89,8 +89,7 @@ class FluidSynthPCM:
         synth = self.synth
         if synth is None:
             return
-        for channel in range(16):
-            synth.cc(channel, 123, 0)
+        self.all_notes_off_on(synth)
 
     def get_channel_programs(self) -> dict[str, dict[str, Any]]:
         """Return cached FluidSynth preset selections without crossing thread ownership."""
@@ -269,6 +268,9 @@ class FluidSynthPCM:
             pass
         return result
 
+    def release_channel_controls(self, channel: int) -> None:
+        release_expressive_controls(self._require_synth(), channel)
+
     def control_change(self, channel: int, controller: int, value: int) -> None:
         self._require_synth().cc(channel, controller, value)
 
@@ -300,10 +302,29 @@ class FluidSynthPCM:
             self._dll_directory_handle = None
 
     def all_notes_off_on(self, synth: Any) -> None:
+        """Release every note, including notes held by the sustain pedal.
+
+        CC123 alone leaves sustained notes sounding while CC64 is down, so the
+        pedal, portamento, modulation and pitch bend are reset first.
+        """
         for channel in range(16):
+            release_expressive_controls(synth, channel)
             synth.cc(channel, 123, 0)
+
+    def pitch_bend(self, channel: int, value: int) -> None:
+        self._require_synth().pitch_bend(channel, value)
 
     def _require_synth(self) -> Any:
         if self.synth is None:
             raise SynthesizerError("FluidSynth já foi encerrado.")
         return self.synth
+
+
+def release_expressive_controls(synth: Any, channel: int) -> None:
+    """CC64/CC65/CC1 to rest and pitch bend to centre (pyfluidsynth: 0 = centre)."""
+    synth.cc(channel, 64, 0)
+    synth.cc(channel, 65, 0)
+    synth.cc(channel, 1, 0)
+    bend = getattr(synth, "pitch_bend", None)
+    if callable(bend):
+        bend(channel, 0)

@@ -206,8 +206,15 @@ class NetworkCollector(BaseCollector):
         if interfaces is not None:
             if self.aggregate_interface is not None:
                 selected = interfaces.get(self.aggregate_interface)
-            elif len(interfaces) == 1:
-                selected = next(iter(interfaces.items()))
+            else:
+                # Loopback traffic never leaves the host, so excluding it cannot
+                # double-count; every real system has one, which made the
+                # "single interface" rule unsatisfiable in practice.
+                external = [
+                    (name, raw) for name, raw in interfaces.items() if not self._is_loopback(name)
+                ]
+                if len(external) == 1:
+                    selected = external[0]
         if interfaces is None or selected is None:
             self._aggregate_baselines.retain_devices(set())
             self._aggregate_device_id = None
@@ -339,9 +346,17 @@ class NetworkCollector(BaseCollector):
         selection = (
             "selected by configuration"
             if self.aggregate_interface
-            else "only interface visible"
+            else "only non-loopback interface visible"
         )
         return f"alias of {device_id} ({selection})"
+
+    def _is_loopback(self, interface: str) -> bool:
+        kind, status, _ = self._interface_kind(interface)
+        if status == MetricStatus.AVAILABLE:
+            return kind == "loopback"
+        # No sysfs (Windows/macOS): psutil reports the loopback by these names.
+        name = str(interface).lower()
+        return name in {"lo", "lo0"} or name.startswith("loopback pseudo-interface")
 
     def _interface_kind(self, interface: str) -> tuple[str | None, MetricStatus, str | None]:
         try:

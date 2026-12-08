@@ -192,7 +192,7 @@ function setupPollers() {
     const ms = loadPolling();
     const historyMetrics = [...new Set(HISTORY_CHARTS.flatMap((c) => c.metrics))].join(',');
     poller('state', () => get('/api/state'), 'state', ms.state);
-    poller('music', () => get('/api/stats?telemetry=false&compact=true', 6000), 'music', ms.music, visible('overview', 'studio', 'mapping', 'diagnostics'));
+    poller('music', () => get('/api/stats?telemetry=false&compact=true&sections=music,genre,longform,musical_mapping,audio_diagnostics', 6000), 'music', ms.music, visible('overview', 'studio', 'mapping', 'diagnostics'));
     poller('telemetry', () => get('/api/telemetry/current'), 'telemetry', ms.telemetry, visible('overview', 'hardware'));
     poller('history', () => get(`/api/telemetry/history?metrics=${encodeURIComponent(historyMetrics)}&points=300`), 'history', ms.history, visible('hardware', 'overview'));
     poller('mixer', () => get('/api/mixer'), 'mixer', ms.mixer, visible('mixer'));

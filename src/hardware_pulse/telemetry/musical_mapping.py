@@ -574,11 +574,13 @@ class MappingSnapshot:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _Point:
-    timestamp: float
-    value: float
-    signal_value: float | None
+# History point: an exact ``(timestamp, value, signal_value)`` tuple of floats/None.
+# Exact tuples of atomic values are untracked by CPython's cyclic GC after their
+# first young collection, so ~2048 points × every metric series stop being
+# traversed by each full collection (Phase 12.1.2). A dataclass instance would
+# stay tracked forever.
+_Point = tuple
+P_TIME, P_VALUE, P_SIGNAL = 0, 1, 2
 
 
 @dataclass(slots=True)
@@ -948,7 +950,7 @@ class MusicalTelemetryMapper:
             for expired_key, expired_history in tuple(self._histories.items()):
                 if (
                     expired_history
-                    and now - expired_history[-1].timestamp > self.config.history_seconds
+                    and now - expired_history[-1][P_TIME] > self.config.history_seconds
                 ):
                     self._drop_series(expired_key)
 
@@ -1024,7 +1026,7 @@ class MusicalTelemetryMapper:
                 if len(self._histories) > self.config.maximum_metric_series:
                     oldest_key = min(
                         (candidate for candidate in self._histories if candidate != key),
-                        key=lambda candidate: self._histories[candidate][-1].timestamp,
+                        key=lambda candidate: self._histories[candidate][-1][P_TIME],
                         default=None,
                     )
                     if oldest_key is not None:
@@ -1032,7 +1034,7 @@ class MusicalTelemetryMapper:
                 history = self._histories[key]
                 while (
                     history
-                    and sample.timestamp_monotonic - history[0].timestamp
+                    and sample.timestamp_monotonic - history[0][P_TIME]
                     > self.config.history_seconds
                 ):
                     history.popleft()
@@ -1061,7 +1063,7 @@ class MusicalTelemetryMapper:
                         signal_value = (raw - previous[1]) / (
                             sample.timestamp_monotonic - previous[0]
                         )
-                history.append(_Point(sample.timestamp_monotonic, raw, signal_value))
+                history.append((sample.timestamp_monotonic, raw, signal_value))
                 self._last_signatures[key] = signature
                 newly_ingested_keys.add(key)
                 accepted_samples += 1
@@ -1088,7 +1090,7 @@ class MusicalTelemetryMapper:
                 if reason is not None:
                     continue
                 point = history[-1]
-                if point.signal_value is None:
+                if point[P_SIGNAL] is None:
                     self._feature_cache.pop(key, None)
                     continue
                 signature = self._last_signatures[key]
@@ -1114,7 +1116,7 @@ class MusicalTelemetryMapper:
                     if calculated is None:
                         continue
                     feature, selected_horizon, reusable_horizons = calculated
-                    normalized = self._normalize(sample, point.signal_value, feature, rule)
+                    normalized = self._normalize(sample, point[P_SIGNAL], feature, rule)
                     if normalized is None:
                         self._feature_cache.pop(key, None)
                         rejections.append(
@@ -1700,7 +1702,7 @@ class MusicalTelemetryMapper:
             kind=sample.kind.value,
             status=sample.status.value,
             current=float(sample.value),
-            signal_value=latest.signal_value if latest.signal_value is not None else 0.0,
+            signal_value=latest[P_SIGNAL] if latest[P_SIGNAL] is not None else 0.0,
             sample_count=selected.sample_count,
             window_seconds=selected.window_seconds,
             minimum=selected.minimum,
@@ -1794,15 +1796,15 @@ class MusicalTelemetryMapper:
         cutoff = sample.timestamp_monotonic - effective_window
         points: list[_Point] = []
         for point in reversed(history):
-            if point.timestamp < cutoff:
+            if point[P_TIME] < cutoff:
                 break
-            if point.signal_value is not None:
+            if point[P_SIGNAL] is not None:
                 points.append(point)
         points.reverse()
         if not points:
             return None
-        values = [float(point.signal_value) for point in points if point.signal_value is not None]
-        times = [point.timestamp for point in points]
+        values = [float(point[P_SIGNAL]) for point in points]
+        times = [point[P_TIME] for point in points]
         ordered_values = sorted(values)
         median = _percentile_sorted(ordered_values, 0.5)
         mad = _percentile_sorted(sorted(abs(value - median) for value in values), 0.5)

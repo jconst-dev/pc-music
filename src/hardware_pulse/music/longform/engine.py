@@ -14,11 +14,17 @@ from collections import deque
 from typing import Any
 
 from hardware_pulse.config import CompositionConfig, GenreConfig, LongFormConfig, MusicConfig
-from hardware_pulse.music.genres.engine import GenreComposerEngine, _GenreState, _PlannedPhrase
+from hardware_pulse.music.events import MusicalEvent
+from hardware_pulse.music.genres.engine import (
+    ROLE_MIX,
+    GenreComposerEngine,
+    _GenreState,
+    _PlannedPhrase,
+)
 from hardware_pulse.music.genres.planner import plan_genre_phrase
 from hardware_pulse.music.genres.profiles import GENRES, get_genre
 from hardware_pulse.music.genres.selection import GenreDecision
-from hardware_pulse.music.genres.timing import DISPATCH_STEP_TICKS, Meter
+from hardware_pulse.music.genres.timing import DISPATCH_STEP_TICKS, TICKS_PER_QUARTER, Meter
 from hardware_pulse.music.longform.director import LongFormDirector, LongFormSettings
 
 
@@ -183,10 +189,56 @@ class LongFormComposerEngine(GenreComposerEngine):
             if rest_bars:
                 steps = rest_bars * plan.meter.bar_ticks // DISPATCH_STEP_TICKS
                 quarter = phrase.tempo_curve[-1] if phrase.tempo_curve else phrase.quarter_bpm
-                self._rests.append(_Rest(self._planned_until_step, steps, quarter))
+                rest_start = self._planned_until_step
+                self._rests.append(_Rest(rest_start, steps, quarter))
+                if self.longform_config.transition == "bridge":
+                    self._add_bridge_locked(phrase, index, rest_start, steps)
                 self._planned_until_step += steps
                 self._totals["rest_steps"] += steps
                 self._checkpoint = None  # never retract across a composition boundary
+
+    def _add_bridge_locked(self, phrase: Any, index: int, start_step: int, steps: int) -> None:
+        """Musical link across the rest between compositions (Phase 12.1.6).
+
+        The pad (or harmony) holds the root and fifth of the final chord softly
+        and ends one step before the next composition begins, so the next
+        piece's program changes never cut a sounding note. No crossfade between
+        two audio paths is claimed: it is one sustained MIDI dyad.
+        """
+        profile = GENRES[phrase.genre]
+        spec = profile.role("pad") or profile.role("harmony")
+        if spec is None or spec.percussion or steps < 2 or not phrase.slots:
+            self._totals["bridges_skipped"] += 1
+            return
+        chord = phrase.slots[-1].chord
+        low, high = spec.register
+        root = low + ((chord.root_pc - low) % 12)
+        if root + 7 > high:
+            root -= 12
+        program = phrase.programs.get(spec.role)
+        duration_beats = (steps - 1) * DISPATCH_STEP_TICKS / TICKS_PER_QUARTER
+        start_beat = start_step * DISPATCH_STEP_TICKS / TICKS_PER_QUARTER
+        volume, pan = ROLE_MIX.get(spec.role, (90, 64))
+        for offset, pitch in enumerate((root, root + 7)):
+            if not 0 <= pitch <= 127:
+                continue
+            event = MusicalEvent(
+                f"bridge{index}-{offset}",
+                spec.instrument,
+                pitch,
+                38,
+                start_beat,
+                duration_beats,
+                channel=spec.channel,
+                role=spec.function,
+                program_index_0_based=program,
+                articulation="sustain",
+                channel_volume=volume,
+                channel_pan=pan,
+                channel_expression=70,
+            )
+            self._events_by_step.setdefault(start_step, []).append(event)
+        self._totals["bridges"] += 1
 
     def _make_checkpoint_locked(self) -> dict[str, Any]:
         return {

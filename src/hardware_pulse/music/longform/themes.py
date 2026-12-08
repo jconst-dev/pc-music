@@ -84,6 +84,38 @@ def generate_theme(
     return Motif(ordered, tuple(intervals), f"theme_{label}")
 
 
+def period_tails(theme: Motif, meter: Meter) -> tuple[Motif, Motif]:
+    """Antecedent and consequent continuation cells of a theme (Phase 12.1.6).
+
+    Derived deterministically from the cell (same cell → same tails), so the
+    four-bar period keeps one identity on every statement and return:
+    - antecedent tail: the cell's rhythm, its contour answered (inverted second
+      half), ending open;
+    - consequent tail: the head of the cell with a long final note (cadential
+      lengthening), ending on the tonic.
+    The realization snaps pitches and sets the endings (see ``place_theme``).
+    """
+    bar = meter.bar_ticks
+    intervals = list(theme.intervals)
+    half = len(intervals) // 2
+    answered = intervals[:half] + [-v for v in intervals[half:]]
+    antecedent = Motif(theme.onsets, tuple(answered) or (2,), "period_antecedent")
+    keep = max(2, (len(theme.onsets) + 1) // 2)
+    head = list(theme.onsets[:keep])
+    if head[-1] < bar // 2:
+        head[-1] = bar // 2  # cadential arrival on the strong half of the bar
+    consequent = Motif(
+        tuple(sorted(set(head))), tuple(intervals[: keep - 1]) or (-2,), "period_consequent"
+    )
+    if len(consequent.onsets) - 1 != len(consequent.intervals):
+        consequent = Motif(
+            consequent.onsets,
+            tuple((intervals + [-2] * keep)[: len(consequent.onsets) - 1]),
+            "period_consequent",
+        )
+    return antecedent, consequent
+
+
 # --------------------------------------------------------------------------- transformations
 
 

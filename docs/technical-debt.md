@@ -185,3 +185,69 @@ Pendências novas da F12:
 - **Disponibilidade real de preset** no catálogo só existe para canais já
   carregados no FluidSynth; o catálogo é o GM teórico.
 - **Navegadores:** testado só no Chromium headless 1248 (playwright-core 1.57).
+
+## Fase 12.1 — consolidação (estado por item)
+
+O estado de cada pendência acima está na matriz de fechamento de
+[consolidation-report.md](consolidation-report.md#4-matriz-de-fechamento). O histórico
+desta página foi preservado. Resumo:
+
+- **Resolvidos com evidência:**
+  - retenção de telemetria que inflava o GC gen2;
+  - lookahead do sequenciador (60 ms);
+  - rede que não chegava à música (loopback);
+  - import circular de `music.genres`;
+  - volume/pan imediatos no synth;
+  - mixer com a F9;
+  - mute diagnóstico nas nove linhas;
+  - persistência de preferências;
+  - política local em todas as rotas;
+  - `/api/stats` seletivo;
+  - espectro por canal;
+  - períodos de 4 compassos;
+  - modulações enarmônicas e por nota comum;
+  - agógica intra-compasso;
+  - timbre no meio da seção;
+  - validação com `uv`;
+  - checkpoints incrementais.
+- **Parcialmente resolvidos:**
+  - controles MIDI (falta ouvir a resposta de cada preset);
+  - atraso sob carga (0 drops, mas a cauda cresce em sessões longas);
+  - contraponto (cânone estrito);
+  - transição entre composições (ponte; sem crossfade);
+  - navegadores (só Chromium);
+  - procedência dos binários nativos.
+- **Bloqueados externamente (Windows/áudio/escuta):**
+  - estalos do Lead;
+  - A/B de presets;
+  - matriz A–J;
+  - underruns e latência;
+  - sessões nativas de 30/60 min;
+  - stems por linha;
+  - Firefox;
+  - calibração estética.
+
+  Procedimento em `tools/windows/phase12_1_native.ps1`.
+- **Não reproduzidos com procedimento:**
+  - crescimento do custo de planejamento (600 frases offline, estável);
+  - cauda de atraso e pausas crescentes em 30/60 min no WSL2 (causa não isolada; repetir no
+    Windows com `-Step stability`).
+- **Limitações intencionais justificadas:**
+  - sem token local (o modelo de ameaça é loopback + Host/Origin);
+  - polling em vez de push;
+  - "despachado" ≠ "renderizado";
+  - tema como contorno relativo.
+
+### Fase 12.1 — revisão final (rodada 2)
+
+- Novos itens 39–48 na [matriz](consolidation-report.md#4-matriz-de-fechamento): contadores de ciclo de vida de eventos (parcial — aplicado/renderizado/consumido só com áudio nativo); detecção objetiva de estalos/dropouts e gravação do dispositivo (parcial — DSP real sem descontinuidades nos cenários testados; não excluído como causa; synth/dispositivo pendentes); defeitos do roteiro Windows corrigidos (parcial — sem PowerShell no host); pisos de similaridade temática não discriminantes (parcial — medido, pisos mantidos); distinção tonicização/empréstimo/modulação (resolvido); acessibilidade/teclado/reconexão no Chromium (parcial — leitor de tela real pendente); crescimento lento de RSS ~3 MB/h (não reproduzido como vazamento, com procedimento); textura baixa e swell CC11 (limitações justificadas); sintaxe do roteiro PowerShell (bloqueado); item 49 — atraso com dashboard aberto no servidor (p95 3,9 ms, máx 71,5 ms, 0 drops; causa não comprovada, parcial).
+- Degradação progressiva em sessões longas: não reproduzida após instrumentação por janela (ver relatório §3.4).
+
+## Rodada 3 — itens resolvidos no Linux antes do commit
+
+- **Dashboard (item 49):** causa comprovada — `/api/telemetry/history` materializava ~480 mil objetos por chamada (347 ms, GIL). Corrigido (5,5 ms). Com dashboard: p95 3,92 → 1,77 ms, máx 71,5 → 38,4 ms, 0 drops. Meta p95 ≤ 1 ms **não atingida** (servidor sem dashboard: 1,22 ms). Parcial.
+- **Similaridade temática (item 42):** métrica procedural por alinhamento (`thematic_similarity.py`); AUC 0,72 → 0,988 em seeds de validação; piso de desenvolvimento 0,86 por regra declarada (mantém 99,1 % das transformações, aceita 19,8 % de temas independentes contra 94 %). Piso de retorno mantido. Retrógrado ainda fraco (68 % aceitos).
+- **Memória (item 45):** sessão de 190 min; objetos do GC estáveis; crescimento Python restante é da própria sonda; RSS dominado por tracemalloc + retenção do glibc. Vazamento nativo não excluído.
+- **Roteiro Windows (itens 41/48):** endurecido (árvore de processos, porta, isolamento, caminhos literais, disco, `-Resume`, etapa `genres`); parser oficial do PowerShell 7.4.6: OK.
+- **Validação nativa:** ambiente preparado em `C:\Users\alexc\hp-validation` (uv 0.13.13, FluidSynth 2.6.3, PowerShell 7.4.6 com SHA-256 conferido; MuseScore General MIT; WASAPI índice 20). **Execução adiada pelo usuário.** Hipótese registrada: os "estalos" descritos como "corda mi abafada" podem ser o timbre do programa GM 28 (guitarra abafada) do Lead legado — não confirmada.
+- Testes: 774 passaram; Chromium 24/24.

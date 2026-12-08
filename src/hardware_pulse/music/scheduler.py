@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Callable, Literal, Protocol
 
 from hardware_pulse.contracts import AudioBackend
+from hardware_pulse.music.controls import ControlPoint
 from hardware_pulse.music.events import MusicalEvent
 
 logger = logging.getLogger(__name__)
@@ -44,17 +45,22 @@ class SchedulerSnapshot:
     stale_note_offs: int
     duplicate_event_ids_rejected: int
     forced_note_offs_on_shutdown: int
+    control_points_sent: int = 0
+    controller_resets_sent: int = 0
+    control_points_unsupported: int = 0
+    events_accepted: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class _QueueItem:
-    kind: Literal["on", "off"]
+    kind: Literal["on", "off", "ctl"]
     event: MusicalEvent
     beat: float
+    control: ControlPoint | None = None
 
     @property
     def priority(self) -> int:
-        return 0 if self.kind == "off" else 1
+        return {"off": 0, "ctl": 1, "on": 2}[self.kind]
 
 
 class MusicalScheduler:
@@ -98,6 +104,7 @@ class MusicalScheduler:
         self._stop_requested = False
         self._failure: Exception | None = None
         self._note_ons = 0
+        self._events_accepted = 0
         self._note_offs = 0
         self._late_note_ons_dropped = 0
         self._cancelled_events = 0
@@ -110,6 +117,11 @@ class MusicalScheduler:
         self._forced_note_offs_on_shutdown = 0
         self._paused = False
         self._paused_at: float | None = None
+        # (channel, (kind, controller)) -> ids of sounding notes that set it.
+        self._control_users: dict[tuple[int, tuple[str, int | None]], set[str]] = {}
+        self._control_points_sent = 0
+        self._controller_resets_sent = 0
+        self._control_points_unsupported = 0
 
     @staticmethod
     def _validate_bpm(bpm: int | float) -> None:
@@ -147,6 +159,7 @@ class MusicalScheduler:
                 pending_items=len(self._queue),
                 active_notes=len(self._active_notes),
                 note_ons=self._note_ons,
+                events_accepted=self._events_accepted,
                 note_offs=self._note_offs,
                 late_note_ons_dropped=self._late_note_ons_dropped,
                 cancelled_events=self._cancelled_events,
@@ -158,6 +171,9 @@ class MusicalScheduler:
                 stale_note_offs=self._stale_note_offs,
                 duplicate_event_ids_rejected=self._duplicate_event_ids_rejected,
                 forced_note_offs_on_shutdown=self._forced_note_offs_on_shutdown,
+                control_points_sent=self._control_points_sent,
+                controller_resets_sent=self._controller_resets_sent,
+                control_points_unsupported=self._control_points_unsupported,
             )
 
     def start(self, *, threaded: bool = True) -> None:
@@ -230,6 +246,7 @@ class MusicalScheduler:
             try:
                 for key, event in tuple(self._active_notes.items()):
                     self._stop_backend_event(event, now, now)
+                    self._release_controls(event, now, now)
                     self._observe_event("note_off", event, now, now, reason="pause")
                     self._active_notes.pop(key, None)
                     self._known_ids.discard(event.event_id)
@@ -282,6 +299,7 @@ class MusicalScheduler:
                 raise OverflowError("A fila do scheduler atingiu o limite de eventos pendentes.")
             for event in materialized:
                 self._known_ids.add(event.event_id)
+                self._events_accepted += 1
                 scheduled.append(
                     (
                         event,
@@ -302,9 +320,7 @@ class MusicalScheduler:
             if not self._paused:
                 raise RuntimeError("A fila só pode ser limpa com o scheduler pausado.")
             pending_ids = {
-                item.event.event_id
-                for _, _, _, item in self._queue
-                if item.kind == "on"
+                item.event.event_id for _, _, _, item in self._queue if item.kind == "on"
             }
             self._queue.clear()
             self._known_ids.clear()
@@ -348,6 +364,8 @@ class MusicalScheduler:
                 for key, active_event in tuple(self._active_notes.items()):
                     if active_event.event_id == event_id:
                         self.backend.stop_note(active_event.instrument, active_event.pitch)
+                        now = self.clock.monotonic()
+                        self._release_controls(active_event, now, now)
                         del self._active_notes[key]
                         self._known_ids.discard(event_id)
                         self._note_offs += 1
@@ -444,6 +462,11 @@ class MusicalScheduler:
                 self._push(item)
                 self._condition.notify_all()
                 return
+            if item.kind == "ctl":
+                active = self._active_notes.get((event.channel, event.pitch))
+                if active is not None and active.event_id == event.event_id:
+                    self._send_control(event, item.control, deadline, now)
+                return
             if event.event_id in self._cancelled_ids:
                 self._known_ids.discard(event.event_id)
                 self._cancelled_ids.discard(event.event_id)
@@ -472,6 +495,7 @@ class MusicalScheduler:
                     if previous is not None:
                         self._same_pitch_retriggers += 1
                         self._stop_backend_event(previous, deadline, now)
+                        self._release_controls(previous, deadline, now)
                         self._observe_event(
                             "note_off", previous, deadline, now, reason="same_pitch_retrigger"
                         )
@@ -480,6 +504,9 @@ class MusicalScheduler:
                         self._cancelled_ids.add(previous.event_id)
                         self._note_offs += 1
 
+                    for point in event.controls:
+                        if point.offset_beats == 0:
+                            self._send_control(event, point, deadline, now)
                     play_event_at = getattr(self.backend, "play_musical_event_at", None)
                     play_at = getattr(self.backend, "play_note_at", None)
                     if callable(play_event_at):
@@ -491,6 +518,13 @@ class MusicalScheduler:
                     self._observe_event("note_on", event, deadline, now)
                     self._active_notes[key] = event
                     self._note_ons += 1
+                    for point in event.controls:
+                        if point.offset_beats > 0:
+                            self._push(
+                                _QueueItem(
+                                    "ctl", event, event.start_beat + point.offset_beats, point
+                                )
+                            )
                     self._push(_QueueItem("off", event, event.end_beat))
                     self._condition.notify_all()
                     return
@@ -499,6 +533,7 @@ class MusicalScheduler:
                 active = self._active_notes.get(key)
                 if active is not None and active.event_id == event.event_id:
                     self._stop_backend_event(event, deadline, now)
+                    self._release_controls(event, deadline, now)
                     self._observe_event("note_off", event, deadline, now)
                     self._active_notes.pop(key, None)
                     self._note_offs += 1
@@ -543,6 +578,7 @@ class MusicalScheduler:
             try:
                 now = self.clock.monotonic()
                 self._stop_backend_event(event, now, now)
+                self._release_controls(event, now, now)
                 self._observe_event("note_off", event, now, now, reason="shutdown")
                 self._note_offs += 1
                 self._forced_note_offs_on_shutdown += 1
@@ -556,6 +592,40 @@ class MusicalScheduler:
         self._started = False
         self._stopped = True
         self._condition.notify_all()
+
+    def _send_control(
+        self, event: MusicalEvent, point: ControlPoint, deadline: float, now: float
+    ) -> None:
+        sender = getattr(self.backend, "send_control_at", None)
+        if not callable(sender):
+            self._control_points_unsupported += 1
+            return
+        sender(event.channel, point.kind, point.controller, point.value, deadline, now)
+        self._control_points_sent += 1
+        self._control_users.setdefault((event.channel, point.key), set()).add(event.event_id)
+
+    def _release_controls(self, event: MusicalEvent, deadline: float, now: float) -> None:
+        """Reset controllers this note set, unless another sounding note still uses them."""
+        if not event.controls:
+            return
+        sender = getattr(self.backend, "send_control_at", None)
+        seen: set[tuple[str, int | None]] = set()
+        for point in event.controls:
+            if point.key in seen:
+                continue
+            seen.add(point.key)
+            users = self._control_users.get((event.channel, point.key))
+            if users is None or event.event_id not in users:
+                continue
+            users.discard(event.event_id)
+            if users:
+                continue
+            del self._control_users[(event.channel, point.key)]
+            if callable(sender):
+                sender(
+                    event.channel, point.kind, point.controller, point.reset_value(), deadline, now
+                )
+                self._controller_resets_sent += 1
 
     def _stop_backend_event(self, event: MusicalEvent, deadline: float, now: float) -> None:
         stop_event_at = getattr(self.backend, "stop_musical_event_at", None)

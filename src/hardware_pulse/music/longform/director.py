@@ -39,10 +39,12 @@ from hardware_pulse.music.longform.tension import (
     measure_local_tension,
     section_curve,
 )
+from hardware_pulse.music.longform.thematic_similarity import thematic_similarity
 from hardware_pulse.music.longform.themes import (
     CELL_TRANSFORMS,
     ThemeMemory,
     generate_theme,
+    period_tails,
     related_similarity,
     similarity,
     transform,
@@ -64,7 +66,14 @@ _TRANSFORM_FAMILIES = {
     "instrumental": ("melodic_variation",),
     "metric": ("metric_displacement", "rhythmic_variation"),
 }
-DEVELOPMENT_FLOOR = 0.3  # transform-aware similarity floor (identity preserved)
+DEVELOPMENT_FLOOR = 0.3  # legacy related_similarity floor (kept for reports/comparison)
+# Phase 12.1: development keeps a transformation only if the cell remains
+# recognisable (thematic_similarity containment). Declared rule: the value that
+# keeps >= 99 % of the generator's legitimate transformations on calibration
+# seeds 1-4 (0.8625, rounded down); held-out seeds 101-104 keep 99.1 % and accept
+# 19.8 % of independent same-genre themes, versus 94 % for related_similarity at
+# the same retention (tools/phase12_1_similarity_eval.py).
+DEVELOPMENT_CONTAINMENT_FLOOR = 0.86
 RETURN_FLOOR = 0.7  # direct similarity floor for thematic returns
 MAX_TEMPO_STEP = 0.02  # max relative BPM change per bar
 
@@ -204,6 +213,8 @@ class LongFormDirector:
         self.section_key: KeyContext | None = None
         self.pending_modulation: ModulationPlan | None = None
         self.modulation_stage: str | None = None
+        # Timbre changes persist until the section ends (Phase 12.1.6).
+        self.section_programs: dict[str, int] = {}
         self.intensity_offset = 0.0
         self.transition: GenreTransition | None = None
         self.transitions: deque[dict[str, Any]] = deque(maxlen=8)
@@ -745,9 +756,11 @@ class LongFormDirector:
         # Cadence and harmonic goals.
         cadence: str | None = None
         start_degree: int | None = None
+        entry_chord: tuple[int, str, str] | None = None
         labels: list[str] = [section.kind.value]
         if self.modulation_stage == "transition" and self.pending_modulation is not None:
             start_degree = self.pending_modulation.start_degree
+            entry_chord = self.pending_modulation.entry_chord
             cadence = "authentic"
             labels.append(f"modulation:{self.pending_modulation.strategy}")
             self.modulation_stage = "confirmation"
@@ -785,7 +798,9 @@ class LongFormDirector:
                 self.limits_hit["maximum_roles"] += 1
             bounds = (min(bounds[0], cap), min(bounds[1], cap))
         preferred: tuple[str, ...] = ()
-        overrides: dict[str, int] = {}
+        if is_first:
+            self.section_programs = {}
+        overrides: dict[str, int] = self.section_programs
         if is_first and section.kind in {
             SectionKind.RECAPITULATION,
             SectionKind.VARIATION,
@@ -806,6 +821,35 @@ class LongFormDirector:
                     overrides["melody"] = self.rng.choice(alternatives)
                     labels.append("timbre_change:melody")
                     self.metrics["timbre_changes"] += 1
+        elif (
+            not is_first
+            and section.kind
+            in {
+                SectionKind.DEVELOPMENT,
+                SectionKind.CLIMAX,
+                SectionKind.VARIATION,
+                SectionKind.CONTRAST,
+            }
+            and self.rng.random() < 0.3
+        ):
+            # Mid-section orchestration change of an accompanying role, at a
+            # phrase boundary (program select happens before that role's next
+            # note; notes of the previous phrase have already ended).
+            candidates = [
+                spec
+                for spec in profile.roles
+                if spec.role not in {"melody", "drums"}
+                and spec.role not in overrides
+                and len(spec.programs) > 1
+            ]
+            if candidates:
+                spec = self.rng.choice(candidates)
+                current = identity.programs.get(spec.role)
+                alternatives = [p for p in spec.programs if p != current]
+                if alternatives:
+                    overrides[spec.role] = self.rng.choice(alternatives)
+                    labels.append(f"timbre_change_mid_section:{spec.role}")
+                    self.metrics["timbre_changes_mid_section"] += 1
         if section.kind is SectionKind.CONTRAST:
             preferred = tuple(r for r in ("counter", "arpeggio") if profile.role(r))[:1]
         elif section.kind in {SectionKind.DEVELOPMENT, SectionKind.CLIMAX}:
@@ -815,6 +859,16 @@ class LongFormDirector:
         counter_mode = goals.counter_mode
         if counter_mode == "thematic" and len(placements) < 2:
             counter_mode = None
+        canon_degrees = -7
+        if (
+            counter_mode == "imitation"
+            and identity.genre in {"classical", "orchestral"}
+            and self.rng.random() < 0.4
+        ):
+            counter_mode = "canon"
+            canon_degrees = self.rng.choice((-7, -4))  # at the octave or the fifth below
+            labels.append(f"counterpoint:canon_{'octave' if canon_degrees == -7 else 'fifth'}")
+            self.metrics["canon_requests"] += 1
         # Swing contrast (binary subdivision only; meaningful only for swing genres).
         swing = True
         if section.kind is SectionKind.CONTRAST and identity.swing and self.rng.random() < 0.4:
@@ -835,6 +889,7 @@ class LongFormDirector:
         directive = PhraseDirective(
             cadence=cadence,
             start_degree=start_degree,
+            entry_chord=entry_chord,
             themes=placements,
             formation_bounds=bounds,
             preferred_roles=preferred,
@@ -842,9 +897,10 @@ class LongFormDirector:
             swing=swing,
             pedal_pc=pedal,
             counter_mode=counter_mode,
+            canon_degrees=canon_degrees,
             velocity_curve=velocity_curve,
             expression_curve=expression_curve,
-            program_overrides=overrides,
+            program_overrides=dict(overrides),
             tempo_curve=tempo_curve,
             rest_bars_after=rest,
             labels=tuple(labels),
@@ -982,11 +1038,23 @@ class LongFormDirector:
                 placements.append(ThemePlacement(bar, motif, label, **shifts))
                 intended.append((label, motif))
 
+        def add_tail(bar: int, motif: Motif, label: str, ending: str) -> None:
+            if bar < measures:
+                placements.append(
+                    ThemePlacement(bar, motif, label, continue_line=True, ending=ending)
+                )
+                intended.append((label, motif))
+
         if mode in {"state", "contrast"}:
             add(0, source, section.theme)
             if measures >= 4:
+                antecedent, consequent = period_tails(source, meter)
                 if position % 2 == 0:
-                    add(2, source, section.theme)  # period: antecedent restated
+                    # Four-bar period: cell + open tail | cell + closing tail.
+                    add_tail(1, antecedent, f"{section.theme}.ant", "open")
+                    add(2, source, section.theme)
+                    add_tail(3, consequent, f"{section.theme}.cons", "close")
+                    self.metrics["periods"] += 1
                 else:
                     add(2, source, section.theme, degree_shift=rng.choice((-1, 1)))
                     self.metrics["sequences"] += 1
@@ -999,7 +1067,12 @@ class LongFormDirector:
                     self.metrics["register_changes"] += 1
             add(0, motif, section.theme, **shifts)
             if measures >= 4 and position == 0:
+                # The return restates the whole period, not just the cell.
+                antecedent, consequent = period_tails(source, meter)
+                add_tail(1, antecedent, f"{section.theme}.ant", "open")
                 add(2, motif, section.theme)
+                add_tail(3, consequent, f"{section.theme}.cons", "close")
+                self.metrics["periods"] += 1
             self.metrics["theme_returns"] += 1
         elif mode == "fragment":
             fragment = transform(source, "fragmentation", meter, rng)
@@ -1023,13 +1096,11 @@ class LongFormDirector:
                 candidate = transform(
                     source, name, meter, rng, other=other.motif if other else None
                 )
-                score, _relation = related_similarity(source, candidate)
-                if (
-                    score >= DEVELOPMENT_FLOOR
-                    and candidate.intervals != source.intervals
-                    or candidate.onsets != source.onsets
-                    and score >= DEVELOPMENT_FLOOR
-                ):
+                score = thematic_similarity(source, candidate).containment
+                changed = (
+                    candidate.intervals != source.intervals or candidate.onsets != source.onsets
+                )
+                if changed and score >= DEVELOPMENT_CONTAINMENT_FLOOR:
                     chosen = candidate
                     break
                 self.limits_hit["transformation_too_distant"] += 1
@@ -1037,7 +1108,10 @@ class LongFormDirector:
                 chosen = transform(source, "melodic_variation", meter, rng)
             if mode == "develop" and other is not None and rng.random() < 0.25:
                 combined = transform(source, "combination", meter, rng, other=other.motif)
-                if related_similarity(source, combined)[0] >= DEVELOPMENT_FLOOR:
+                if (
+                    thematic_similarity(source, combined).containment
+                    >= DEVELOPMENT_CONTAINMENT_FLOOR
+                ):
                     chosen = Motif(combined.onsets, combined.intervals, "combination")
             self.metrics[f"transform_{chosen.transformation.split('+')[-1]}"] += 1
             self.memory.add(
@@ -1090,6 +1164,7 @@ class LongFormDirector:
             entry = self.memory.get(label.rstrip("'~")) if identity else None
             original = entry.motif if entry else motif
             to_origin, relation = related_similarity(original, result["realized"])
+            thematic = thematic_similarity(original, result["realized"])
             self.similarity_log.append(
                 {
                     "phrase": plan.info["phrase_index"],
@@ -1099,6 +1174,8 @@ class LongFormDirector:
                     "realized_vs_intended": direct,
                     "realized_vs_theme": to_origin,
                     "relation": relation,
+                    # Phase 12.1: alignment-based measure (observed, not a gate).
+                    "thematic": thematic.as_dict(),
                 }
             )
             if plan.info["section_kind"] in {"recapitulation", "resolution"}:

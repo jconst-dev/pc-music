@@ -3,6 +3,8 @@
 import math
 from dataclasses import dataclass
 
+from hardware_pulse.music.controls import ControlPoint, validate_controls
+
 CHANNEL_FOR_INSTRUMENT = {
     "keys": 0,
     "pad": 1,
@@ -32,6 +34,7 @@ class MusicalEvent:
     channel_volume: int = 100
     channel_pan: int = 64
     channel_expression: int = 100
+    controls: tuple[ControlPoint, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.event_id, str) or not self.event_id.strip():
@@ -109,6 +112,7 @@ class MusicalEvent:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 127:
                 raise ValueError(f"{name} deve estar entre 0 e 127.")
+        object.__setattr__(self, "controls", validate_controls(self.controls, self.duration_beats))
 
     @property
     def end_beat(self) -> float:

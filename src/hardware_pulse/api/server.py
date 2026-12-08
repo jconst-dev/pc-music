@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -59,6 +60,9 @@ def create_app(
     app.state.monitor = telemetry
     app.state.config = settings
     app.mount("/static", StaticFiles(directory=str(WEB_DIRECTORY)), name="static")
+    # Every route — page, static files, /api/stats, OpenAPI — is local-only, not
+    # just the control routes: the dashboard exposes host telemetry.
+    app.add_middleware(LocalOnlyMiddleware)
 
     @app.get("/", response_class=HTMLResponse)
     async def read_index() -> HTMLResponse:
@@ -66,7 +70,24 @@ def create_app(
         return HTMLResponse(content=index_path.read_text(encoding="utf-8"))
 
     @app.get("/api/stats")
-    async def get_stats(telemetry: bool = True, compact: bool = False) -> dict[str, Any]:
+    async def get_stats(
+        telemetry: bool = True, compact: bool = False, sections: str | None = None
+    ) -> dict[str, Any]:
+        # Phase 12.1.8: optional ``sections=a,b`` computes only those sections
+        # (the default response is unchanged). Unknown names → 422.
+        wanted: set[str] | None = None
+        if sections is not None:
+            wanted = {name.strip() for name in sections.split(",") if name.strip()}
+            unknown = wanted - STATS_SECTIONS
+            if unknown or not wanted:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"sections aceita: {', '.join(sorted(STATS_SECTIONS))}.",
+                )
+
+        def want(name: str) -> bool:
+            return wanted is None or name in wanted
+
         try:
             active_monitor = app.state.monitor
             active_composer = app.state.composer
@@ -77,12 +98,14 @@ def create_app(
             now_monotonic = getattr(active_monitor, "clock", time.monotonic)()
             result = {
                 "initialized": snapshot.snapshot_id > 0,
-                "telemetry": snapshot.to_dict(now_monotonic) if telemetry else None,
+                "telemetry": snapshot.to_dict(now_monotonic)
+                if telemetry and want("telemetry")
+                else None,
             }
             audio_diagnostics = getattr(app.state.engine, "get_diagnostics", None)
-            if callable(audio_diagnostics):
+            if callable(audio_diagnostics) and want("audio"):
                 result["audio"] = asdict(audio_diagnostics())
-            if settings.audio_diagnostics_enabled:
+            if settings.audio_diagnostics_enabled and want("audio_diagnostics"):
                 diagnostic_state = getattr(app.state.engine, "get_diagnostic_state", None)
                 if callable(diagnostic_state):
                     result["audio_diagnostics"] = diagnostic_state()
@@ -102,25 +125,26 @@ def create_app(
                     )
                 except AttributeError:
                     orchestration_snapshot = None
-                if callable(orchestration_snapshot):
+                if callable(orchestration_snapshot) and want("orchestration"):
                     result["orchestration"] = orchestration_snapshot()
                 genre_snapshot = getattr(type(active_composer), "get_genre_snapshot", None)
-                if callable(genre_snapshot):
+                if callable(genre_snapshot) and want("genre"):
                     result["genre"] = active_composer.get_genre_snapshot()
                 longform_snapshot = getattr(type(active_composer), "get_longform_snapshot", None)
-                if callable(longform_snapshot):
+                if callable(longform_snapshot) and want("longform"):
                     result["longform"] = active_composer.get_longform_snapshot()
                 get_composition_snapshot = getattr(active_composer, "get_state_snapshot", None)
                 if get_composition_snapshot is None:
                     raise TypeError("O compositor não oferece snapshot coerente do estado.")
-                result["music"] = asdict(get_composition_snapshot())
+                if want("music"):
+                    result["music"] = asdict(get_composition_snapshot())
                 try:
                     get_mapping_snapshot = object.__getattribute__(
                         active_composer, "get_mapping_snapshot"
                     )
                 except AttributeError:
                     get_mapping_snapshot = None
-                if get_mapping_snapshot is not None:
+                if get_mapping_snapshot is not None and want("musical_mapping"):
                     mapping_snapshot = get_mapping_snapshot()
                     result["musical_mapping"] = (
                         None
@@ -144,39 +168,11 @@ def create_app(
 
     def require_local_control_request(request: Request) -> None:
         client_host = None if request.client is None else request.client.host
-        try:
-            client_is_loopback = ipaddress.ip_address(client_host).is_loopback
-        except (TypeError, ValueError):
-            client_is_loopback = client_host == "localhost"
-        if not client_is_loopback:
-            raise HTTPException(status_code=403, detail="Controle disponível somente localmente.")
-        # DNS rebinding: a same-origin GET from a rebound page carries no Origin,
-        # but its Host header names the attacker's domain.
-        host_name = request.url.hostname
-        try:
-            host_is_loopback = (
-                host_name == "localhost" or ipaddress.ip_address(host_name).is_loopback
-            )
-        except (TypeError, ValueError):
-            host_is_loopback = False
-        if not host_is_loopback:
-            raise HTTPException(status_code=403, detail="Host de controle inválido.")
-        origin = request.headers.get("origin")
-        if origin:
-            parsed = urlparse(origin)
-            try:
-                origin_is_loopback = (
-                    parsed.hostname == "localhost"
-                    or ipaddress.ip_address(parsed.hostname).is_loopback
-                )
-            except (TypeError, ValueError):
-                origin_is_loopback = False
-            if (
-                parsed.scheme not in {"http", "https"}
-                or not origin_is_loopback
-                or parsed.netloc.lower() != request.url.netloc.lower()
-            ):
-                raise HTTPException(status_code=403, detail="Origem de controle inválida.")
+        violation = local_request_violation(
+            client_host, request.url.hostname, request.headers.get("origin"), request.url.netloc
+        )
+        if violation is not None:
+            raise HTTPException(status_code=403, detail=violation)
 
     if settings.genres.enabled:
 
@@ -323,6 +319,19 @@ def create_app(
             require_local_diagnostic_request(request)
             body = await request.json()
             muted = body.get("muted") if isinstance(body, dict) else None
+            mixer = getattr(app.state.composer, "line_mixer", None)
+            if (
+                instrument not in {"keys", "pad", "bass", "lead", "drums"}
+                and mixer is not None
+                and f"line:{instrument}" in mixer.channel_map()
+            ):
+                # Phase 12.1.4: the nine F10/F11 lines (counter, arpeggio,
+                # reinforcement, timpani, ...) are isolated by channel mute, which
+                # releases sounding notes on the synth owner.
+                if not isinstance(muted, bool):
+                    raise HTTPException(status_code=422, detail="Informe muted como booleano.")
+                result = mixer.set_muted(f"line:{instrument}", muted)
+                return {"instrument": instrument, "muted": muted, "via": "line_mixer", **result}
             setter = getattr(app.state.composer, "set_role_muted", None)
             if not callable(setter):
                 setter = getattr(app.state.engine, "set_role_muted", None)
@@ -510,3 +519,90 @@ def run_server(
     app: Any | None = None,
 ) -> None:
     create_server(engine, composer, monitor, config, app=app).run()
+
+
+STATS_SECTIONS = frozenset(
+    {
+        "telemetry",
+        "audio",
+        "audio_diagnostics",
+        "orchestration",
+        "genre",
+        "longform",
+        "music",
+        "musical_mapping",
+    }
+)
+
+
+def _is_loopback_name(name: str | None) -> bool:
+    if name is None:
+        return False
+    if name.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def local_request_violation(
+    client_host: str | None, host_name: str | None, origin: str | None, netloc: str
+) -> str | None:
+    """Reason a request is not a same-machine, same-origin request, or ``None``.
+
+    Checks the peer address, the Host header (DNS rebinding: a rebound page's
+    same-origin GET carries no Origin but names the attacker's domain) and, when
+    present, the Origin, which must be loopback and equal to the Host.
+    """
+    if not _is_loopback_name(client_host):
+        return "Controle disponível somente localmente."
+    if not _is_loopback_name(host_name):
+        return "Host de controle inválido."
+    if origin:
+        parsed = urlparse(origin)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not _is_loopback_name(parsed.hostname)
+            or parsed.netloc.lower() != netloc.lower()
+        ):
+            return "Origem de controle inválida."
+    return None
+
+
+class LocalOnlyMiddleware:
+    """Pure ASGI middleware applying ``local_request_violation`` to all HTTP requests."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {key.decode("latin-1").lower(): value for key, value in scope.get("headers", ())}
+        host_header = headers.get("host", b"").decode("latin-1")
+        host_name = urlparse(f"//{host_header}").hostname if host_header else None
+        origin = headers.get("origin")
+        client = scope.get("client")
+        violation = local_request_violation(
+            None if client is None else client[0],
+            host_name,
+            None if origin is None else origin.decode("latin-1"),
+            host_header,
+        )
+        if violation is None:
+            await self.app(scope, receive, send)
+            return
+        body = json.dumps({"detail": violation}).encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})

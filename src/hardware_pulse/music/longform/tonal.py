@@ -149,6 +149,7 @@ class ModulationPlan:
     pivot: tuple[int, int] | None
     common_tones: int
     evidence: tuple[str, ...]
+    entry_chord: tuple[int, str, str] | None = None  # (root pc, spec, device) in target key
 
     def summary(self) -> dict[str, object]:
         return {
@@ -161,6 +162,7 @@ class ModulationPlan:
             "pivot_degrees": None if self.pivot is None else list(self.pivot),
             "common_tones": self.common_tones,
             "evidence": list(self.evidence),
+            "entry_chord": None if self.entry_chord is None else list(self.entry_chord),
         }
 
 
@@ -182,6 +184,78 @@ def plan_modulation(
             common,
             ("mesma tônica, modo diferente: mudança de modo, não modulação",),
         )
+    shift = (target.tonic.pitch_class - source.tonic.pitch_class) % 12
+    chromatic_genre = genre in {"classical", "orchestral", "jazz", "metal"}
+    # Enharmonic diminished seventh: only three dim7 sets exist; vii°7 of the
+    # source and of the target are the same notes when the tonics differ by a
+    # multiple of 3 semitones, so the chord is respelled toward the new tonic.
+    if shift % 3 == 0 and (not info.pivot_chords or (chromatic_genre and rng.random() < 0.35)):
+        root = (target.tonic.pitch_class - 1) % 12
+        source_root = (source.tonic.pitch_class - 1) % 12
+        return ModulationPlan(
+            source,
+            target,
+            relation,
+            "structural_modulation",
+            "enharmonic_diminished",
+            1,
+            None,
+            common,
+            (
+                f"vii°7 da origem (raiz {source_root}) = vii°7 do destino (raiz {root}) "
+                "por enarmonia; resolve na tônica nova",
+                "confirmação por cadência autêntica na frase seguinte",
+            ),
+            (root, "dim7", "enharmonic_dim7"),
+        )
+    # Enharmonic augmented triad: four sets; V+ of source and target coincide
+    # when the tonics differ by a multiple of 4 semitones.
+    if shift % 4 == 0 and not info.pivot_chords:
+        root = (target.tonic.pitch_class + 7) % 12
+        return ModulationPlan(
+            source,
+            target,
+            relation,
+            "structural_modulation",
+            "enharmonic_augmented",
+            1,
+            None,
+            common,
+            (
+                f"V+ da origem e V+ do destino (raiz {root}) têm as mesmas notas; "
+                "reinterpretação enarmônica",
+            ),
+            (root, "aug", "enharmonic_aug"),
+        )
+    if relation == "chromatic_mediant" or not info.pivot_chords:
+        source_triad = {
+            source.tonic.pitch_class,
+            source.scale.pitch_classes[2],
+            source.scale.pitch_classes[4],
+        }
+        target_triad = {
+            target.tonic.pitch_class,
+            target.scale.pitch_classes[2],
+            target.scale.pitch_classes[4],
+        }
+        held = sorted(source_triad & target_triad)
+        if held:
+            minor_target = target.scale.pitch_classes[2] - target.tonic.pitch_class in {3, -9}
+            return ModulationPlan(
+                source,
+                target,
+                relation,
+                "structural_modulation",
+                "common_tone",
+                1,
+                None,
+                common,
+                (
+                    f"nota comum sustentada entre as tônicas: classe {held[0]}",
+                    "entrada direta na tônica nova ligada pela nota comum",
+                ),
+                (target.tonic.pitch_class, "min" if minor_target else "maj", "common_tone_tonic"),
+            )
     if info.pivot_chords:
         # Prefer pivots that function as predominants in the target (ii, IV, vi).
         ranked = sorted(
