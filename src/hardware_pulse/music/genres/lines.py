@@ -341,7 +341,13 @@ def _melody_candidate(
             ]
             if resolution:
                 pitch, tone = resolution[0], "resolution"
-        notes.append(LineNote("melody", tick, duration, pitch, 0, tone=tone))
+        # Regression fix (found in Phase 13 export validation): melody notes were
+        # created with velocity 0 since Phase 10 and only the ±8 expression
+        # shaping was added later, so the melody reached the synth at velocity
+        # 1..13 in every genre. Same dynamic rule as the other lines, weighted
+        # by metric accent; the lead sits slightly above harmony (0.7).
+        velocity = _velocity(frame, 0.78, frame.meter.accent_weight(tick % frame.meter.bar_ticks))
+        notes.append(LineNote("melody", tick, duration, pitch, velocity, tone=tone))
         last = pitch
     return _limit_repetition(frame, notes, scale, language.repetition_limit)
 
@@ -626,7 +632,14 @@ def place_theme(
                 start + tick,
                 max(60, following - tick - 10),
                 pitch,
-                notes[0].velocity if notes and role != "melody" else 0,
+                (
+                    notes[0].velocity
+                    if notes and role != "melody"
+                    # Same regression as in _melody_candidate: melody theme
+                    # statements were placed at velocity 0. Statements sit a
+                    # little above the free melody so the theme is audible.
+                    else _velocity(frame, 0.82, meter.accent_weight(tick % meter.bar_ticks))
+                ),
                 "legato" if role != "melody" else "normal",
                 tone=f"theme_{placement.label}",
             )

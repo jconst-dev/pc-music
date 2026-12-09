@@ -42,6 +42,8 @@ class PCMOutputCallback:
         self._current: PCMBlock | None = None
         self._offset_frames = 0
         self.recorder: Any | None = None  # DeviceStreamRecorder (diagnostic, off by default)
+        # Phase 13 user recordings; replaced as a whole tuple (atomic swap).
+        self.extra_recorders: tuple[Any, ...] = ()
 
     @property
     def queued_frames(self) -> int:
@@ -107,6 +109,8 @@ class PCMOutputCallback:
                     self._offset_frames = 0
             if self.recorder is not None:
                 self.recorder.offer(target, frames)
+            for extra in self.extra_recorders:
+                extra.offer(target, frames)
         except Exception:
             self.callback_errors += 1
             self._record_anomaly("callback_error")

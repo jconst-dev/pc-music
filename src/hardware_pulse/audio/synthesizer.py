@@ -15,6 +15,8 @@ class SynthesizerError(RuntimeError):
 
 
 PROGRAMS = {"keys": 4, "pad": 89, "bass": 35, "lead": 28}
+DRUM_BANK = 128
+DRUM_KIT_PROGRAM = 0
 
 GM_PROGRAM_NAMES = {item.index_0_based: item.name for item in GM_PROGRAMS}
 
@@ -63,6 +65,13 @@ class FluidSynthPCM:
                 )
                 if isinstance(result, int) and result < 0:
                     raise SynthesizerError(f"FluidSynth rejeitou o programa MIDI de {instrument}.")
+            # Regression (Phase 13 native validation): a fresh FluidSynth leaves channel 9 on
+            # bank 128 with no preset bound after sfload, so every percussion note was silent
+            # (peak 1 LSB). Bind the GM standard kit explicitly; a SoundFont without drums
+            # simply keeps the channel unbound instead of aborting startup.
+            self.synth.program_select(
+                CHANNEL_FOR_INSTRUMENT["drums"], soundfont_id, DRUM_BANK, DRUM_KIT_PROGRAM
+            )
             self._channel_programs = self._read_channel_programs()
         except SynthesizerError:
             self.shutdown()

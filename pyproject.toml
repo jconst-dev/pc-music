@@ -30,6 +30,7 @@ hardware-pulse-diagnostics = "hardware_pulse.diagnostics:main"
 
 [dependency-groups]
 dev = [
+    "mido>=1.3,<2",
     "pytest>=9,<10",
     "ruff>=0.17,<0.18",
 ]

@@ -74,3 +74,22 @@ Não foi copiado nem instalado nenhum SoundFont. A aplicação agora exige que o
 - Quatro `__pycache__/*.cpython-314.pyc`: artefatos gerados, não necessários ao pacote, e ignorados daqui em diante. Proposta: remover do índice em revisão aprovada; não foram apagados nesta fase.
 - `fluidsynth.zip`: pacote redundante em relação a `libs/fluidsynth/` (15 arquivos idênticos e 42 com diferenças apenas de fim de linha). Proposta: remover o ZIP após aprovação; ele não foi apagado nesta fase.
 - `libs/fluidsynth/bin/libinstpatch-2.pdb`: símbolo de depuração sem uso no runtime Python aparente; manter até confirmar que não é necessário para investigar/provar a procedência do pacote.
+
+## Fase 13 — mido (somente desenvolvimento)
+
+- **Versão:** `mido` 1.3.3.
+- **Licença:** MIT.
+- **Dependência de runtime:** apenas `packaging`.
+- **Uso:** entra só no grupo `dev`, como **leitor independente** nos testes e
+  na ferramenta `tools/phase13_genre_exports.py`, para validar os arquivos MIDI
+  que o projeto gera.
+- **Por que não é usado em produção:** a exportação MIDI usa um escritor SMF
+  próprio, com a biblioteca padrão (`recording/smf.py`). Validar o arquivo com
+  o mesmo código que o escreve não provaria nada.
+- **Portas MIDI:** o `mido` não abre portas MIDI nos testes, e os extras
+  `ports-*` não são instalados.
+
+A Fase 13 não adicionou outras dependências. A gravação WAV usa
+`struct`/`numpy` (já presentes) e o render offline usa o FluidSynth e o
+Pedalboard já existentes. A questão de licença do Pedalboard registrada nas
+fases anteriores continua **em aberto**.

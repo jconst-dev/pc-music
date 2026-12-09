@@ -8,6 +8,7 @@ import { createMixer } from './views/mixer.js';
 import { createOverview } from './views/overview.js';
 import { createSettings, loadPolling } from './views/settings.js';
 import { createStudio } from './views/studio.js';
+import { createRecordings } from './views/recordings.js';
 
 const store = {
     connection: 'conectando',
@@ -37,6 +38,7 @@ const views = {
     mapping: createMapping(),
     mixer: createMixer({ refresh: refreshAll, getCatalog }),
     audio: createAudio({ refresh: refreshAll }),
+    recordings: createRecordings({ refresh: refreshAll }),
     diagnostics: createDiagnostics({ refresh: refreshAll, pollerStatus }),
     settings: createSettings({ applyPolling }),
 };

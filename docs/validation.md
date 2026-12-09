@@ -1183,3 +1183,180 @@ Leitura:
   entre execuções.
 
 Ferramentas: `tools/phase12_session.py` e `tools/phase12_dashboard_driver.cjs`.
+
+## Fase 13 — gravação, exportação e render offline
+
+Ambiente nativo: Windows 11, Python 3.12.10, FluidSynth 2.6.3 (binário oficial),
+MuseScore General, WASAPI (índice 20), 48 kHz, bloco de 1024. Linux: WSL2,
+Python 3.12, `AUDIO_BACKEND=disabled`, salvo indicação em contrário.
+
+### Testes automatizados
+
+- Suíte: **825 passaram, 1 ignorado** (`metal` não tem melodia principal nas
+  frases amostradas). Antes da fase eram 812.
+- `ruff check`: limpo. `ruff format --check`: 8 arquivos fora do padrão, os
+  mesmos 8 do HEAD (pré-existente, fora do escopo da fase).
+- Navegador, área Gravações (`tests/browser/recordings_browser_test.cjs`):
+  - Chromium 156 no Linux: 9/9;
+  - **Edge 158 no Windows contra o servidor nativo: 9/9**. Nesse servidor há
+    SoundFont, então o passo de WAV offline concluiu um render real.
+  - Firefox e WebKit: não testados.
+
+### Benchmarks do scheduler (WSL2, headless, sonda com estruturas limitadas)
+
+| Execução | p50 | p95 | p99 | máx | CPU | RSS após 2 min | gen2 durante a música |
+|---|---|---|---|---|---|---|---|
+| A2, limpo, sem gravação (30 min) | 0,138 ms | 0,237 ms | 0,314 ms | 2,7 ms | 0,46 % | +1,12 MB | 11,5 ms |
+| B2, diário (30 min) | 0,182 ms | 0,375 ms | 0,532 ms | 39 ms¹ | 0,96 % | +1,62 MB | 18 ms |
+| C2, diário + WAV (60 min) | 0,204 ms | 0,421 ms | 0,579 ms | 59 ms¹ | 4,14 % | +1,75 MB em 58 min | 29 ms |
+
+- 0 notas descartadas nas três execuções.
+- Overhead da gravação no p95: +0,14 ms (diário) e +0,18 ms (diário + WAV).
+- CPU: +0,5 ponto (diário) e +3,7 pontos (WAV).
+- C2: WAV de 3600,17 s, consistente, 0 blocos perdidos, fila com máximo de
+  2/1024. `offer()` p50 80 µs, p99 205 µs.
+- ¹ Máximos de B2/C2 no início: em parte, o cálculo de proveniência dentro do
+  `start()` (~72 ms de GIL, **corrigido**: agora roda numa thread) e, em
+  parte, um artefato de ordem na sonda (corrigido). A primeira execução A, com
+  interferência da suíte de testes, foi descartada e preservada.
+- B2 tem um atraso de 29,6 ms em t = 1562 s **sem GC sobreposto: causa não
+  identificada.**
+- As maiores pausas de GC (47–75 ms, gen2) ocorrem **depois** do fim da
+  música, na montagem do modelo. Correlação pausa ↔ atraso feita com
+  `correlate()`. Os limiares do GC não foram alterados.
+
+### Memória
+
+- Diagnóstico com tracemalloc + censo (não usado como referência de
+  desempenho): o degrau de RSS em ~780 s veio da própria lista do censo e da
+  retenção do alocador (de 2,5 para 7,2 MB livres retidos). Memória Python
+  rastreada: ~9,6 MB.
+- A/B controlado (40 min simulados): a gravação adiciona uma constante de
+  ~1,9 MB rastreados (~22 mil objetos); o platô é igual ao da execução sem
+  gravação. O crescimento nos dois casos vem do deque do scheduler, limitado a
+  8192. O mapa `_ids` do diário é limitado.
+- A gravação incremental mantém a memória limitada: WAV e diário vão para o
+  disco em blocos, e as filas são limitadas.
+
+### Exportação MIDI por gênero
+
+- 24 execuções (8 gêneros × 3 seeds, relógio simulado com espera pelo
+  planejador): 0 problemas.
+- Checagens:
+  - toda note-on tem a sua note-off;
+  - os ticks não derivam;
+  - os programas conferem;
+  - leitura independente com `mido`.
+
+### Nativo (Windows): API ao vivo
+
+Executado **antes** das correções de bateria e de melodia, portanto com
+bateria muda e melodia quase inaudível; os níveis abaixo refletem isso.
+
+- Três sessões de ~40 s com o áudio do dispositivo em pcm16 (TPDF), pcm24 e
+  float32, todas com pausa:
+  - quadros pausados contados e omitidos;
+  - 0 blocos perdidos e 0 amostras em fundo de escala;
+  - maior salto entre amostras ≤ 0,0153;
+  - WAV consistente.
+- Cancelamento descarta o áudio. Erros:
+  - 409 ao parar sem gravação ativa;
+  - 422 para escopo inválido;
+  - 422 para travessia de caminho.
+- Exportações concluídas: MIDI tipo 1, tipo 0, planejado e por linha (todos
+  `MThd`); WAV seco 24 bits; WAV processado float; WAV 44,1 kHz mono 16 bits;
+  6 stems. Cancelamento de job: `cancelled`.
+- **Defeitos encontrados aqui:** o stem de percussão saiu mudo (pico 0,0) e o
+  de melodia, quase mudo (pico 0,0003). Ver "Correções" abaixo.
+
+### Nativo (Windows): recuperação após falha
+
+O servidor foi encerrado à força (`Stop-Process -Force`) com a gravação
+`rec-20261208-224031-68b4c1` ativa e depois reiniciado.
+
+- Gravação listada como `interrupted`, com os dois avisos.
+- Áudio recuperado até o último bloco gravado em disco: 721,37 s em pcm24,
+  consistente, pico 0,080, 0 amostras em fundo de escala, maior salto 0,0153.
+- O diário terminou numa linha completa.
+- A exportação MIDI após a falha concluiu, com o aviso "diário incompleto".
+
+### Nativo (Windows): render offline (`tools/phase13_native_render_check.py`)
+
+Executado com as correções de bateria e de melodia.
+
+- **Tempo:** sonda de 16 notas, erro de onset de **3,56 ms constante** em todas
+  as notas. Isso é um deslocamento fixo (ataque do sample/limiar do detector),
+  sem deriva.
+- **Seis gêneros** (lofi, orchestral, metal, rock, jazz, ambient), 2 min cada,
+  cada um em três variantes:
+  - seco 48 kHz pcm24;
+  - processado 48 kHz pcm24;
+  - seco 44,1 kHz pcm16 mono.
+- Resultados nas 18 renderizações:
+  - **0 amostras em clipping** e WAV consistente;
+  - caudas entre 0,09 e 2,1 s;
+  - velocidade de 20× a 140× o tempo real.
+- A percussão soa nos stems (por exemplo, lofi: pico 0,017; metal: 0,043).
+- **Soma dos stems × mixagem** (seco, float32, 6 linhas):
+  - resíduo de −44,9 dB RMS e pico de 2,1·10⁻⁴;
+  - antes da correção da origem: −5,1 dB;
+  - não é bit-exato, e a causa residual não foi isolada.
+- **Render concorrente com a música tocando:** stems de uma gravação de 721 s
+  levaram 53,5 s, com **0 underruns novos**.
+
+### Nativo (Windows): latências (sessão de ~20 min, diagnóstico de áudio ligado)
+
+Cada camada mede uma coisa diferente:
+
+| Camada | Medida | Valor |
+|---|---|---|
+| Despacho (scheduler → fila) | atraso em relação ao deadline | p95 15,1 ms, máx 58,1 ms, 0 descartes |
+| Aplicação no synth (fila → bloco PCM) | `command_to_render` | p95 16,0 ms, máx 63,0 ms |
+| Bloco teórico | 1024 / 48000 | 21,3 ms |
+| Áudio enfileirado | nominal | 64–85 ms (3–4 blocos) |
+| Dispositivo | reportada pelo PortAudio | 42,7 ms (não medida) |
+| Acústica | — | **não medida** (exige captura externa) |
+
+- Underruns: **1** (1024 quadros) na sessão; **causa não atribuída**, porque a
+  API não expõe o instante.
+- O p95 de despacho de ~15 ms no Windows, contra ~0,2 ms no WSL, é compatível
+  com a granularidade do temporizador do Windows (~15,6 ms). **Não
+  comprovado.**
+
+### Correções feitas durante a validação (apresentadas antes de qualquer commit)
+
+1. **Fase 12.1, tipo MIME de JS/CSS/SVG** (`api/server.py`): validado
+   nativamente.
+2. **Fase 12.1, busca da DLL do FluidSynth** (`audio_engine.py`): validado
+   nativamente. O servidor sobe sem o contorno de PATH no launcher.
+3. **Proveniência fora do `start()`** (`recording/manager.py`): pico de
+   ~72 ms de GIL na partida. Regressão `test_start_does_not_scan_package_metadata`.
+4. **Velocidade da melodia** (`music/genres/lines.py`): pré-existente desde a
+   F10. Melodia e afirmações temáticas tinham velocidade 0 e saíam com
+   velocidade 1–13. Agora as medianas ficam em 53–102.
+   **Muda o som ao vivo; precisa de escuta.** Regressão `tests/test_melody_velocity.py`.
+5. **Kit de bateria no canal 9** (`audio/synthesizer.py`): pré-existente.
+   Após o `sfload`, o FluidSynth 2.6.3 deixava o canal 9 sem preset (pico de
+   1 LSB); com banco 128/programa 0, o pico vai a 2215. Afeta **o motor ao
+   vivo e o render offline**. **Muda o som ao vivo; precisa de escuta.**
+   Regressão `test_init_binds_gm_drum_kit_on_percussion_channel`.
+6. **Origem comum dos stems e do MIDI por linha** (`recording/midi_export.py`,
+   `renderer.py`): regressão `test_stem_shares_session_origin_so_stems_align_with_the_mix`.
+7. **Botões da área Gravações** (`web/js/views/recordings.js`): atualizados
+   logo após a confirmação do backend, e não só depois do `loadAll()`.
+8. **Testes e ferramentas:**
+   - o teste de navegador agora escolhe o link `.mid`;
+   - teste de concorrência com produtor limitado (~60× a taxa real; o laço
+     sem pausa dependia da carga da máquina);
+   - JSON das ferramentas gravado em UTF-8 (no Windows saía em cp1252).
+
+### Não declarado
+
+- Escuta humana do resultado das correções 4 e 5. Elas mudam o som ao vivo.
+- Validação nativa prolongada (30/60 min) **com** gravação.
+- Latência acústica.
+- Origem do underrun único.
+- Atraso de 29,6 ms do B2.
+- Firefox e WebKit.
+- Calibração auditiva dos gêneros.
+- Stems PCM em tempo real: os stems são renders offline.

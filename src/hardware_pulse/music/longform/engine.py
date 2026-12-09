@@ -481,6 +481,19 @@ class LongFormComposerEngine(GenreComposerEngine):
                 return info
         return None
 
+    def _recording_context_locked(self, planned) -> dict[str, Any]:
+        context = super()._recording_context_locked(planned)
+        info = self._phrase_plans_lookup(planned.index) or {}
+        context.update(
+            {
+                "composition": info.get("composition_id"),
+                "section": info.get("section_kind"),
+                "form": info.get("form"),
+                "modulation": info.get("modulation_stage"),
+            }
+        )
+        return context
+
     def get_genre_snapshot(self) -> dict[str, Any]:
         result = super().get_genre_snapshot()
         result["longform"] = True

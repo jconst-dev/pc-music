@@ -251,3 +251,42 @@ desta página foi preservado. Resumo:
 - **Roteiro Windows (itens 41/48):** endurecido (árvore de processos, porta, isolamento, caminhos literais, disco, `-Resume`, etapa `genres`); parser oficial do PowerShell 7.4.6: OK.
 - **Validação nativa:** ambiente preparado em `C:\Users\alexc\hp-validation` (uv 0.13.13, FluidSynth 2.6.3, PowerShell 7.4.6 com SHA-256 conferido; MuseScore General MIT; WASAPI índice 20). **Execução adiada pelo usuário.** Hipótese registrada: os "estalos" descritos como "corda mi abafada" podem ser o timbre do programa GM 28 (guitarra abafada) do Lead legado — não confirmada.
 - Testes: 774 passaram; Chromium 24/24.
+
+## Fase 13 — pendências registradas
+
+- **Escuta obrigatória:** as correções de velocidade da melodia e do kit de
+  bateria no canal 9 mudam o som ao vivo de todos os gêneros. Antes delas, a
+  melodia saía com velocidade 1–13 e a bateria não soava no FluidSynth 2.6.3.
+  O balanço da mixagem, o volume master e a calibração dos gêneros precisam
+  ser revistos de ouvido.
+  - A hipótese "estalos = guitarra abafada" deve ser reavaliada com a bateria
+    audível.
+- **Underrun nativo único** (1024 quadros, numa sessão de ~20 min): sem
+  instante exposto pela API, a causa não foi atribuída. Num teste controlado,
+  um render offline concorrente não produziu underruns. Pendência: registrar
+  o instante das anomalias na API.
+- **Despacho p95 ~15 ms no Windows:** é compatível com a granularidade do
+  temporizador, mas isso não foi comprovado. Avaliar `timeBeginPeriod` ou
+  esperas de alta resolução, com medição antes/depois.
+- **B2:** atraso de 29,6 ms em t = 1562 s, sem GC sobreposto. Causa não
+  identificada.
+- **GC gen2 de 47–75 ms** na montagem do modelo ao finalizar, fora da música.
+  Fica aceitável enquanto acontecer depois do fim da sessão; uma composição
+  seguinte tocando em paralelo pode sentir o efeito. Não medido nesse
+  cenário.
+- **Soma dos stems:** resíduo de −44,9 dB contra a mixagem seca, não
+  bit-exato, causa não isolada. Os stems `processed` não somam por projeto. Os
+  comprimentos finais dos stems diferem (não há preenchimento até a duração
+  da mixagem).
+- **Onset offline:** deslocamento fixo de 3,56 ms medido com um detector de
+  limiar. Não foi separado entre ataque do sample e critério do detector.
+- **`processed` offline** usa controles constantes, uma aproximação da cadeia
+  ao vivo. Os controles ao vivo não são gravados no diário.
+- **Validação nativa prolongada com gravação** (30/60 min no Windows): não
+  feita. Os benchmarks longos foram no WSL2, sem áudio.
+- **Navegadores:** Chromium (Linux) e Edge (Windows) testados. Firefox e
+  WebKit não testados.
+- **`ruff format`:** 8 arquivos pré-existentes fora do padrão (telemetria,
+  `audio/output.py` e testes).
+- **Licença do Pedalboard** e licença do projeto: sem decisão. Não cabe a esta
+  fase escolher.

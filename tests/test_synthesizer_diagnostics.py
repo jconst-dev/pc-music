@@ -60,3 +60,39 @@ def test_program_select_uses_zero_based_index_and_reports_effective_preset() -> 
     assert details["program_index_0_based"] == 28
     assert details["soundfont_preset"] == "Preset 28"
     assert details["verified"] is True
+
+
+def test_init_binds_gm_drum_kit_on_percussion_channel(monkeypatch, tmp_path) -> None:
+    # Regression (Phase 13 native validation): after sfload FluidSynth 2.6.3 left channel 9
+    # on bank 128 with no preset, so drums were silent live and in offline renders.
+    import importlib
+    import types
+
+    calls = []
+
+    class FakeSynth:
+        def __init__(self, **kwargs):
+            pass
+
+        def sfload(self, path):
+            return 1
+
+        def program_select(self, channel, soundfont_id, bank, program):
+            calls.append((channel, soundfont_id, bank, program))
+            return 0
+
+        def delete(self):
+            pass
+
+    fake = types.SimpleNamespace(Synth=FakeSynth)
+    real_import = importlib.import_module
+    monkeypatch.setattr(
+        importlib,
+        "import_module",
+        lambda name, *a: fake if name == "fluidsynth" else real_import(name, *a),
+    )
+    soundfont = tmp_path / "kit.sf2"
+    soundfont.write_bytes(b"x")
+    FluidSynthPCM(48000, soundfont)
+
+    assert (9, 1, 128, 0) in calls

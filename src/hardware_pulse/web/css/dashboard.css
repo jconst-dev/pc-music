@@ -172,3 +172,14 @@ summary { cursor: pointer; padding: 4px 0; }
 @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; animation: none !important; }
 }
+
+/* Phase 13: recordings */
+.recording-form { display: grid; gap: 8px; }
+.field.inline { display: flex; align-items: center; gap: 6px; }
+.recording-item { border-top: 1px solid rgba(255, 255, 255, 0.08); padding: 6px 0; }
+.recording-item summary { cursor: pointer; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.file-list { margin: 6px 0; padding-left: 18px; font-size: 13px; }
+.file-list li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.tone-warn { color: var(--warn); font-size: 13px; }
+button.danger { color: var(--bad, #ff6b6b); }
+#rec-player { width: 100%; }

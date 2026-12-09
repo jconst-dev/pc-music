@@ -51,6 +51,13 @@ def add_native_library_search_path(
         )
     if not path.is_dir():
         raise AudioInitializationError(f"Diretório de DLLs não encontrado: {path}")
+    # pyfluidsynth locates the DLL with ctypes.util.find_library, which on
+    # Windows scans only PATH (add_dll_directory affects dependent loads, not
+    # that search). Prepend the verified directory once so the configured DLL
+    # is found without a launcher-side PATH workaround (Phase 12.1 native defect).
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    if not any(os.path.normcase(entry) == os.path.normcase(str(path)) for entry in entries):
+        os.environ["PATH"] = os.pathsep.join([str(path), *[e for e in entries if e]])
     try:
         return add_dll_directory(str(path))
     except OSError as exc:
@@ -384,6 +391,29 @@ class AudioEngine:
 
     def set_midi_event_observer(self, observer: Any | None) -> None:
         self._midi_event_observer = observer
+
+    # ------------------------------------------------------------------ Phase 13
+    def attach_recorder(self, recorder: Any) -> bool:
+        """Add a user recorder to the device callback; False without a PCM stream."""
+        callback = self._callback
+        if callback is None:
+            return False
+        callback.extra_recorders = (*callback.extra_recorders, recorder)
+        return True
+
+    def detach_recorder(self, recorder: Any) -> None:
+        callback = self._callback
+        if callback is not None:
+            callback.extra_recorders = tuple(
+                item for item in callback.extra_recorders if item is not recorder
+            )
+
+    def pcm_stream_format(self) -> dict[str, Any] | None:
+        """Sample rate/channels of the live PCM stream (None if audio is not PCM)."""
+        callback = self._callback
+        if callback is None:
+            return None
+        return {"sample_rate": self.config.sample_rate, "channels": self.config.audio_channels}
 
     def device_recording(self) -> dict[str, Any] | None:
         recorder = getattr(self, "_recorder", None)

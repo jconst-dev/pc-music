@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import mimetypes
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -18,6 +19,16 @@ from starlette.responses import FileResponse, HTMLResponse
 from hardware_pulse.config import AppConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
 from hardware_pulse.telemetry.sampler import TelemetrySampler
+
+# Windows: mimetypes reads the registry, which commonly maps .js to text/plain;
+# browsers then refuse the dashboard's ES modules. Pin the web asset types.
+for _type, _extension in (
+    ("text/javascript", ".js"),
+    ("text/javascript", ".mjs"),
+    ("text/css", ".css"),
+    ("image/svg+xml", ".svg"),
+):
+    mimetypes.add_type(_type, _extension)
 
 logger = logging.getLogger(__name__)
 WEB_DIRECTORY = Path(__file__).resolve().parents[1] / "web"
@@ -482,6 +493,10 @@ def create_app(
     from hardware_pulse.api.dashboard import register_dashboard_routes
 
     register_dashboard_routes(app, settings, require_local_control_request)
+
+    from hardware_pulse.api.recordings import register_recording_routes
+
+    register_recording_routes(app, require_local_control_request)
 
     return app
 

@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import statistics
 import sys
 import threading
 import time
@@ -29,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tools"))
 
+from bounded_stats import LogHistogram, TopK  # noqa: E402
 from phase10_benchmark import SilentSink  # noqa: E402
 
 from hardware_pulse.config import (  # noqa: E402
@@ -62,6 +62,77 @@ def percentiles(values: list[float]) -> dict[str, float | int | None]:
     }
 
 
+class PcmCallbackSim:
+    """Phase 13 benchmark: a 48 kHz / 1024-frame device callback stand-in.
+
+    Offers float32 stereo blocks to attached recorders at the real block rate
+    and times ``offer`` (the only recording work done on the audio callback).
+    """
+
+    def __init__(self, sample_rate: int = 48_000, frames: int = 1024) -> None:
+        import numpy as np
+
+        self.sample_rate = sample_rate
+        self.frames = frames
+        self.recorders: list = []
+        t = np.arange(frames) / sample_rate
+        tone = (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+        self.block = np.stack([tone, tone], axis=1).tobytes()
+        self.offer_hist = LogHistogram()
+
+    def pcm_stream_format(self):
+        return {"sample_rate": self.sample_rate, "channels": 2}
+
+    def attach_recorder(self, recorder) -> bool:
+        self.recorders = [*self.recorders, recorder]
+        return True
+
+    def detach_recorder(self, recorder) -> None:
+        self.recorders = [r for r in self.recorders if r is not recorder]
+
+    def run(self, stop: threading.Event) -> None:
+        period = self.frames / self.sample_rate
+        deadline = time.monotonic()
+        while not stop.is_set():
+            deadline += period
+            for recorder in self.recorders:
+                t0 = time.perf_counter_ns()
+                recorder.offer(self.block, self.frames)
+                self.offer_hist.add((time.perf_counter_ns() - t0) / 1e9)
+            delay = deadline - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+
+    def offer_stats(self) -> dict:
+        """Microseconds; bounded histogram (0.5 % relative resolution)."""
+        return self.offer_hist.summary(scale=1e6, digits=2)
+
+
+def correlate(worst_lateness, gc_pauses, origin: float) -> list[dict]:
+    """For each of the worst dispatch delays, the GC pauses overlapping
+    [deadline, observed_at] (the window in which the dispatch was held up)."""
+    rows = []
+    for late, (deadline, observed, role) in worst_lateness[:20]:
+        overlapping = [
+            {
+                "gen": c[2],
+                "ms": round(d * 1000, 3),
+                "start_offset_ms": round((c[0] - deadline) * 1000, 3),
+            }
+            for d, c in gc_pauses
+            if c[0] <= observed and c[1] >= deadline
+        ]
+        rows.append(
+            {
+                "late_ms": round(late * 1000, 3),
+                "t_s": round(deadline - origin, 3),
+                "role": role,
+                "gc_overlap": overlapping,
+            }
+        )
+    return rows
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--minutes", type=float, default=5.0)
@@ -90,21 +161,63 @@ def main() -> int:
         default=5,
         help="com --windows: varrer os maiores contêineres a cada N janelas (0 = nunca)",
     )
+    parser.add_argument(
+        "--record",
+        type=Path,
+        default=None,
+        help="Fase 13: gravar a sessão inteira (diário de eventos) nesta biblioteca",
+    )
+    parser.add_argument(
+        "--pcm-record",
+        action="store_true",
+        help="Fase 13: com --record, alimentar o gravador WAV por um callback simulado 48k/1024",
+    )
+    parser.add_argument(
+        "--gc-census",
+        action="store_true",
+        help="diagnóstico: contar objetos rastreados por tipo no início das coletas gen2 "
+        "(distorce o desempenho; não usar como referência)",
+    )
     args = parser.parse_args()
 
     if args.memory_study:
         import tracemalloc
 
         tracemalloc.start(1)
+    # Lists only for --windows (WindowRecorder consumes them); otherwise bounded.
     gc_pauses: list[tuple[int, float]] = []
     lateness_marks: list[tuple[float, float]] = []
-    gc_start = {"t": 0.0}
+    gc_start = {"t": 0.0, "mono": 0.0}
+    gc_hist = {gen: LogHistogram() for gen in (0, 1, 2)}
+    gc_top = TopK(256)  # longest pauses with (start, end) monotonic and generation
+    gc_census: list[dict] = []
 
     def gc_callback(phase: str, info: dict) -> None:
         if phase == "start":
             gc_start["t"] = time.perf_counter()
+            gc_start["mono"] = time.monotonic()
+            if args.gc_census and info["generation"] == 2 and len(gc_census) < 20:
+                # Diagnostic mode only: what a full collection has to traverse.
+                types = Counter(type(o).__name__ for o in gc.get_objects())
+                gc_census.append(
+                    {
+                        "at": round(time.monotonic(), 3),
+                        "tracked": sum(types.values()),
+                        "top": types.most_common(12),
+                    }
+                )
+                gc_start["t"] = time.perf_counter()
+                gc_start["mono"] = time.monotonic()
         else:
-            gc_pauses.append((info["generation"], time.perf_counter() - gc_start["t"]))
+            duration = time.perf_counter() - gc_start["t"]
+            generation = info["generation"]
+            gc_hist[generation].add(duration)
+            gc_top.add(
+                duration,
+                (gc_start["mono"], gc_start["mono"] + duration, generation, info.get("collected")),
+            )
+            if args.windows:
+                gc_pauses.append((generation, duration))
 
     gc.callbacks.append(gc_callback)
 
@@ -123,16 +236,19 @@ def main() -> int:
             GenreConfig(enabled=True, mode=args.mode, genre=args.genre),
         )
 
-    headroom: list[float] = []
-    lateness: list[float] = []
+    headroom = LogHistogram()
+    lateness = LogHistogram()
+    lateness_top = TopK(64)
     drops: Counter[str] = Counter()
     drop_samples: list[dict] = []
 
     def observe(kind, event, deadline, observed_at, _end, reason):
         if kind == "scheduled":
-            headroom.append(deadline - observed_at)
+            headroom.add(deadline - observed_at)
         elif kind == "note_on":
-            lateness.append(max(0.0, observed_at - deadline))
+            late = max(0.0, observed_at - deadline)
+            lateness.add(late)
+            lateness_top.add(late, (deadline, observed_at, event.role))
             if args.windows:
                 lateness_marks.append((observed_at, max(0.0, observed_at - deadline)))
         elif kind == "dropped_note_on":
@@ -148,10 +264,28 @@ def main() -> int:
                 )
 
     sink = SilentSink()
-    scheduler = MusicalScheduler(sink, composer.bpm, event_observer=observe)
+    manager = None
+    scheduler_observer = observe
+    if args.record is not None:
+        from hardware_pulse.recording.library import RecordingLibrary
+        from hardware_pulse.recording.manager import RecordingManager
+
+        pcm_audio = PcmCallbackSim() if args.pcm_record else None
+        manager = RecordingManager(
+            RecordingLibrary(args.record, min_free_mb=256), audio=pcm_audio, composer=composer
+        )
+
+        def scheduler_observer(*a, **k):
+            observe(*a, **k)
+            manager.observe_scheduler(*a, **k)
+
+    scheduler = MusicalScheduler(sink, composer.bpm, event_observer=scheduler_observer)
     options = {}
     if args.lookahead_ms:
         options["lookahead_seconds"] = args.lookahead_ms / 1000
+    if manager is not None:
+        manager.scheduler = scheduler
+        options["event_observer"] = manager.observe_step
     sequencer = CompositionSequencer(composer, scheduler, **options)
 
     stop = threading.Event()
@@ -181,9 +315,20 @@ def main() -> int:
 
         threads.append(threading.Thread(target=update_mapping, name="probe-mapping"))
 
+    failures: list[str] = []
+    if manager is not None:
+        # Before the scheduler clock starts: starting the recording between
+        # scheduler.start() and the sequencer thread delayed the first step by
+        # the start() duration (~20 ms of file creation/fsync), a probe-ordering
+        # artifact, not a scheduler stall (start() holds the GIL < 2 ms).
+        manager.start(title=f"probe {args.engine} {args.genre} {args.seed}", audio=args.pcm_record)
     composer.start()
     scheduler.start(threaded=True)
-    failures: list[str] = []
+    if manager is not None:
+        if args.pcm_record:
+            threads.append(
+                threading.Thread(target=pcm_audio.run, args=(stop,), name="probe-pcm-callback")
+            )
 
     def run_sequencer() -> None:
         try:
@@ -201,6 +346,7 @@ def main() -> int:
     cpu_start = process.cpu_times()
     rss_series: list[tuple[float, float]] = []
     started = time.monotonic()
+    started_mono = started
     windows: list[dict] = []
     memory_recorder = None
     memory_path = args.out.with_suffix(".memory.jsonl")
@@ -210,7 +356,20 @@ def main() -> int:
         structures = {
             "scheduler_lateness_samples": lambda: len(scheduler._dispatch_lateness_samples),
             "scheduler_queue": lambda: scheduler.snapshot().pending_items,
+            "probe_gc_top": lambda: len(gc_top._heap),
+            "probe_histogram_bins": lambda: len(lateness.bins) + len(headroom.bins),
         }
+        if manager is not None:
+            structures["journal_pending"] = lambda: (
+                len(manager._journal._pending) if manager._journal else 0
+            )
+            structures["journal_live_ids"] = lambda: (
+                len(manager._journal._ids) if manager._journal else 0
+            )
+            if args.pcm_record:
+                structures["pcm_queue_blocks"] = lambda: sum(
+                    len(r._queue) for r in pcm_audio.recorders
+                )
         if sampler is not None:
             structures["sampler_history"] = lambda: len(sampler._history)
             structures["mapper_series"] = lambda: len(mapper._histories)
@@ -247,6 +406,39 @@ def main() -> int:
     for thread in threads:
         thread.join(timeout=10)
     elapsed = time.monotonic() - started
+    recording = None
+    if manager is not None:
+        stop_started = time.perf_counter()
+        manifest = manager.stop()["recording"]
+        stop_ms = (time.perf_counter() - stop_started) * 1000
+        rec_dir = manager.library.recording_dir(manifest["id"])
+        export_started = time.perf_counter()
+        from hardware_pulse.recording.midi_export import export_midi
+
+        model = manager.load_model(manifest["id"])
+        midi_bytes, midi_report = export_midi(model)
+        export_s = time.perf_counter() - export_started
+        recording = {
+            "id": manifest["id"],
+            "state": manifest["state"],
+            "counters": manifest["counters"],
+            "issues": manifest["issues"],
+            "audio": manifest["audio"],
+            "journal_bytes": (rec_dir / "events.jsonl").stat().st_size,
+            "stop_ms": round(stop_ms, 1),
+            "model_counts": model.counts(),
+            "midi_bytes": len(midi_bytes),
+            "midi_export_seconds": round(export_s, 2),
+            "midi_notes": midi_report.notes_written,
+            "pcm_offer_us": pcm_audio.offer_stats() if args.pcm_record else None,
+        }
+        if args.pcm_record and manifest["audio"]:
+            from hardware_pulse.recording.wavio import inspect_wav
+
+            info = inspect_wav(rec_dir / "audio.wav")
+            keys = ("consistent", "frames", "seconds", "bits")
+            recording["wav_check"] = {k: info[k] for k in keys}
+        manager.shutdown()
     snap = scheduler.snapshot()
     scheduler.stop()
     composer.stop()
@@ -268,12 +460,21 @@ def main() -> int:
         "late_note_ons_dropped": snap.late_note_ons_dropped,
         "drops_by_reason": dict(drops),
         "drop_samples": drop_samples[:20],
-        "headroom_ms": percentiles(headroom),
-        "headroom_negative": sum(1 for h in headroom if h < 0),
-        "lateness_ms": percentiles(lateness),
-        "gc_pauses_ms": {
-            str(gen): percentiles([p for g, p in gc_pauses if g == gen]) for gen in (0, 1, 2)
-        },
+        "headroom_ms": headroom.summary(),
+        "headroom_negative": headroom.negative,
+        "lateness_ms": lateness.summary(),
+        "lateness_worst": correlate(lateness_top.items(), gc_top.items(), started_mono),
+        "gc_pauses_ms": {str(gen): gc_hist[gen].summary() for gen in (0, 1, 2)},
+        "gc_longest": [
+            {
+                "ms": round(d * 1000, 3),
+                "gen": c[2],
+                "collected": c[3],
+                "t_s": round(c[0] - started_mono, 3),
+            }
+            for d, c in gc_top.items()[:15]
+        ],
+        "gc_census": gc_census,
         "planning_total": planning,
         "cpu_percent_mean": round(
             100
@@ -291,11 +492,12 @@ def main() -> int:
                 else None
             ),
         },
-        "gc_collections": {str(g): sum(1 for gen, _ in gc_pauses if gen == g) for g in (0, 1, 2)},
+        "gc_collections": {str(g): gc_hist[g].n for g in (0, 1, 2)},
         "gc_tracked_at_end": len(gc.get_objects()),
         "gc_thresholds": gc.get_threshold(),
-        "headroom_mean_ms": round(statistics.fmean(headroom) * 1000, 3) if headroom else None,
+        "headroom_mean_ms": headroom.summary()["mean"],
         "windows": len(windows),
+        "recording": recording,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2))
