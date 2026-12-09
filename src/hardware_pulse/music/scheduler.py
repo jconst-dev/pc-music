@@ -231,6 +231,11 @@ class MusicalScheduler:
             self._rebuild_queue()
             self._condition.notify_all()
 
+    def tempo_anchor(self) -> tuple[float, float, float]:
+        """(beat, monotonic time, bpm) of the current tempo anchor (Phase 13 journal)."""
+        with self._condition:
+            return (self._anchor_beat, self._anchor_time, self._bpm)
+
     def pause(self) -> None:
         """Freeze the beat clock and release held notes while paused."""
         with self._condition:

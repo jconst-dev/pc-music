@@ -24,17 +24,50 @@ QUEUE_BLOCKS = 1024
 
 
 class DeviceStreamRecorder:
-    def __init__(self, path: Path, sample_rate: int, channels: int, *, max_seconds: float) -> None:
+    """Record the PCM delivered to PortAudio.
+
+    Diagnostic use (Phase 12.1): ``atomic=False``, 16-bit without dither,
+    written in place. User recordings (Phase 13): ``atomic=True`` writes
+    ``<name>.part`` and publishes it only in :meth:`finalize`; ``fmt`` may be
+    ``pcm16`` (TPDF dither), ``pcm24`` or ``float32``; :meth:`pause` makes
+    :meth:`offer` skip blocks (the skipped time is counted, not recorded).
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        sample_rate: int,
+        channels: int,
+        *,
+        max_seconds: float,
+        fmt: str = "pcm16",
+        dither: bool = False,
+        atomic: bool = False,
+    ) -> None:
         if max_seconds <= 0:
             raise ValueError("max_seconds precisa ser positivo.")
-        self.path = Path(path)
+        from hardware_pulse.recording.wavio import IncrementalWavWriter
+
         self.sample_rate = sample_rate
         self.channels = channels
         self.max_frames = int(max_seconds * sample_rate)
+        self.atomic = atomic
+        self._writer = IncrementalWavWriter(
+            Path(path), sample_rate=sample_rate, channels=channels, fmt=fmt, dither=dither
+        )
+        if not atomic:
+            self._writer.path = self._writer.final_path
+        self.path = self._writer.path
+        self.final_path = self._writer.final_path
         self.frames_offered = 0
         self.frames_written = 0
+        self.frames_skipped_paused = 0
         self.dropped_blocks = 0
+        self.queue_high_water = 0
         self.stopped_at_limit = False
+        self.paused = False
+        self.cancelled = False
+        self.finalized = False
         self.error: str | None = None
         self._queue: deque[bytes] = deque()
         self._wake = threading.Event()
@@ -45,6 +78,9 @@ class DeviceStreamRecorder:
     # --------------------------------------------------------------- callback side
     def offer(self, data: Any, frames: int) -> None:
         """Called from the audio callback: O(1), non-blocking."""
+        if self.paused:
+            self.frames_skipped_paused += frames
+            return
         if self.frames_offered >= self.max_frames:
             self.stopped_at_limit = True
             return
@@ -55,66 +91,41 @@ class DeviceStreamRecorder:
         self.frames_offered += frames
         self._wake.set()
 
-    # --------------------------------------------------------------- writer side
+    # --------------------------------------------------------------- control
+    def pause(self) -> None:
+        self.paused = True
+
+    def resume(self) -> None:
+        self.paused = False
+
     def start(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._writer.open()
         self._thread = threading.Thread(
             target=self._run, name="hardware-pulse-device-recorder", daemon=True
         )
         self._thread.start()
 
-    def _header(self, data_bytes: int) -> bytes:
-        import struct
-
-        block_align = 2 * self.channels
-        return (
-            b"RIFF"
-            + struct.pack("<I", 36 + data_bytes)
-            + b"WAVEfmt "
-            + struct.pack(
-                "<IHHIIHH",
-                16,
-                1,
-                self.channels,
-                self.sample_rate,
-                self.sample_rate * block_align,
-                block_align,
-                16,
-            )
-            + b"data"
-            + struct.pack("<I", data_bytes)
-        )
-
     def _run(self) -> None:
-        """Write 16-bit WAV, rewriting the header after every drain so the file is
-        valid up to the last drain even if the process is killed (Windows
-        ``Stop-Process`` gives no orderly shutdown)."""
+        """Drain the queue; the header is rewritten after every drain so the file
+        is valid up to the last drain even if the process is killed."""
         import numpy as np
 
         try:
-            with open(self.path, "wb") as handle:
-                data_bytes = 0
-                handle.write(self._header(0))
-                while True:
-                    self._wake.wait(0.5)
-                    self._wake.clear()
-                    wrote = False
-                    while self._queue:
-                        chunk = self._queue.popleft()
-                        samples = np.frombuffer(chunk, dtype=np.float32)
-                        pcm = np.rint(np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2")
-                        handle.write(pcm.tobytes())
-                        data_bytes += pcm.nbytes
-                        self.frames_written += samples.size // self.channels
-                        wrote = True
-                    if wrote:
-                        position = handle.tell()
-                        handle.seek(0)
-                        handle.write(self._header(data_bytes))
-                        handle.seek(position)
-                        handle.flush()
-                    if self._stop.is_set() and not self._queue:
-                        break
+            while True:
+                self._wake.wait(0.5)
+                self._wake.clear()
+                wrote = False
+                self.queue_high_water = max(self.queue_high_water, len(self._queue))
+                while self._queue:
+                    chunk = self._queue.popleft()
+                    samples = np.frombuffer(chunk, dtype=np.float32)
+                    self._writer.write(samples.reshape(-1, self.channels))
+                    self.frames_written += samples.size // self.channels
+                    wrote = True
+                if wrote:
+                    self._writer.flush()
+                if self._stop.is_set() and not self._queue:
+                    break
         except Exception as exc:  # recording must never take the audio down
             self.error = f"{type(exc).__name__}: {exc}"
 
@@ -123,6 +134,25 @@ class DeviceStreamRecorder:
         self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout)
+        if not self.atomic and self.error is None:
+            try:
+                self._writer.close()
+            except Exception as exc:
+                self.error = f"{type(exc).__name__}: {exc}"
+
+    def finalize(self) -> Path:
+        """Stop and atomically publish the WAV (user recordings)."""
+        self.stop()
+        if self.error is not None:
+            raise RuntimeError(f"Gravação falhou: {self.error}")
+        path = self._writer.finalize()
+        self.finalized = True
+        return path
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        self.stop()
+        self._writer.discard()
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -130,7 +160,16 @@ class DeviceStreamRecorder:
             "frames_offered": self.frames_offered,
             "frames_written": self.frames_written,
             "seconds_written": self.frames_written / self.sample_rate,
+            "seconds_skipped_paused": self.frames_skipped_paused / self.sample_rate,
+            "bytes_written": self._writer.data_bytes,
+            "format": self._writer.fmt,
+            "dither": "tpdf" if self._writer.dither else None,
             "dropped_blocks": self.dropped_blocks,
+            "queue_high_water": self.queue_high_water,
+            "queue_capacity": QUEUE_BLOCKS,
+            "peak": round(self._writer.peak, 6),
+            "clipped_samples": self._writer.clipped_samples,
+            "paused": self.paused,
             "complete": self.dropped_blocks == 0 and self.error is None,
             "stopped_at_limit": self.stopped_at_limit,
             "error": self.error,

@@ -576,6 +576,8 @@ class AppConfig:
     sequencer_lookahead_ms: int = 60
     # None disables persistence (direct construction, tests); from_env enables it.
     preferences_path: Path | None = None
+    # None disables the recordings library (direct construction, tests).
+    recordings_path: Path | None = None
     audio_master_volume: float = 0.25
     audio_effects_enabled: bool = True
     audio_diagnostics_enabled: bool = False
@@ -984,6 +986,7 @@ class AppConfig:
             audio_prebuffer_blocks=audio_prebuffer_blocks,
             sequencer_lookahead_ms=sequencer_lookahead_ms,
             preferences_path=_preferences_path(values.get("PC_MUSIC_PREFERENCES_FILE"), root),
+            recordings_path=_recordings_path(values.get("PC_MUSIC_RECORDINGS_DIR"), root),
             audio_master_volume=audio_master_volume,
             audio_effects_enabled=audio_effects_enabled,
             audio_diagnostics_enabled=audio_diagnostics_enabled,
@@ -1052,6 +1055,24 @@ def default_preferences_path() -> Path:
     else:
         base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     return base / "hardware-pulse" / "preferences.json"
+
+
+def default_recordings_path() -> Path:
+    """Per-user data location for recordings (same base rules as preferences)."""
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        base = Path(os.environ["LOCALAPPDATA"])
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "hardware-pulse" / "recordings"
+
+
+def _recordings_path(value: str | None, root: Path) -> Path | None:
+    """PC_MUSIC_RECORDINGS_DIR: unset → default location; "off" → disabled."""
+    if value is None or not value.strip():
+        return default_recordings_path()
+    if value.strip().lower() in {"off", "none", "disabled"}:
+        return None
+    return _resolve_path(value, root)
 
 
 def _preferences_path(value: str | None, root: Path) -> Path | None:

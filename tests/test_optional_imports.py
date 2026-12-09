@@ -91,3 +91,20 @@ def test_platform_selects_dll_registration_only_on_windows(
     assert add_native_library_search_path(library_directory, platform_name="posix") is None
     assert add_native_library_search_path(library_directory, platform_name="nt") is marker
     assert calls == [str(library_directory)]
+
+
+def test_native_library_directory_is_prepended_to_path_once_for_find_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression (Phase 12.1 native Windows run): pyfluidsynth's find_library
+    # only scans PATH, so add_dll_directory alone left the DLL unfound.
+    library_directory = tmp_path / "native"
+    library_directory.mkdir()
+    monkeypatch.setattr(os, "add_dll_directory", lambda path: object(), raising=False)
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
+    add_native_library_search_path(library_directory, platform_name="nt")
+    add_native_library_search_path(library_directory, platform_name="nt")
+    entries = os.environ["PATH"].split(os.pathsep)
+    assert entries[0] == str(library_directory)
+    assert entries.count(str(library_directory)) == 1
+    assert entries[1:] == ["/usr/bin", "/bin"]

@@ -513,6 +513,33 @@ class GenreComposerEngine:
                 return planned
         return None
 
+    # ------------------------------------------------------------------ recording
+
+    def recording_context(self, step: int) -> dict[str, Any] | None:
+        """Musical context of the phrase that owns ``step`` (Phase 13 journal).
+
+        Cheap: one bounded lookup under the engine lock, no snapshot copies.
+        """
+        with self._condition:
+            planned = self._phrase_for_step_locked(step)
+            if planned is None:
+                return None
+            return self._recording_context_locked(planned)
+
+    def _recording_context_locked(self, planned: _PlannedPhrase) -> dict[str, Any]:
+        phrase = planned.phrase
+        accidental = {-2: "bb", -1: "b", 0: "", 1: "#", 2: "##"}[phrase.key.tonic.accidental]
+        return {
+            "phrase": planned.index,
+            "phrase_start_beat": planned.start_step * DISPATCH_STEP_TICKS / TICKS_PER_QUARTER,
+            "bar_beats": phrase.meter.bar_ticks / TICKS_PER_QUARTER,
+            "meter": f"{phrase.meter.numerator}/{phrase.meter.denominator}",
+            "grouping": phrase.meter.grouping_label,
+            "key_tonic": f"{phrase.key.tonic.letter}{accidental}",
+            "key_mode": phrase.key.mode_name,
+            "genre": phrase.genre,
+        }
+
     # ------------------------------------------------------------------ snapshots
 
     def _timing_summary_locked(self) -> dict[str, dict[str, float]]:

@@ -191,3 +191,39 @@ compositor como atributos (`event_timeline`, `line_mixer`,
 
 Scheduler, sequenciador, worker de áudio, DSP e captura F8.1 mantêm os mesmos
 contratos. Uma única thread continua dona do FluidSynth.
+
+## Fase 13 — gravação, exportação e render offline
+
+O pacote `hardware_pulse.recording` reaproveita os pontos de observação que já
+existiam. Ele não cria uma segunda arquitetura musical nem um segundo gravador
+PCM.
+
+```
+CompositionSequencer.event_observer ─┐
+MusicalScheduler.event_observer ─────┼─ fan-out ─→ RecordingManager ─→ PerformanceJournal ─→ events.jsonl
+AudioEngine midi_event_observer ─────┘    (+ LeadEventCapture da 8.1)
+AudioEngine callback ─→ extra_recorders ─→ DeviceStreamRecorder ─→ IncrementalWavWriter ─→ audio.wav
+
+events.jsonl ─→ build_model ─→ export_midi  ─→ exports/*.mid
+                            └→ render_session (FluidSynthPCM + PCMProcessor próprios) ─→ exports/*.wav
+```
+
+- **`smf.py`:** escritor e leitor SMF, somente com a biblioteca padrão.
+- **`journal.py`:** diário incremental limitado.
+- **`model.py`:** ciclo de vida de cada nota.
+- **`midi_export.py`:** exportação SMF tipo 1 e tipo 0.
+- **`wavio.py`:** WAV incremental e atômico, inspeção e recuperação de arquivos
+  parciais.
+- **`renderer.py`:** render offline.
+- **`library.py`:** diretórios, manifesto, recuperação e segurança de caminhos.
+- **`manager.py`:** controle, escopos e fila de tarefas.
+- **`exports.py`:** execução das tarefas.
+
+A API fica em `api/recordings.py` e a interface do painel em
+`web/js/views/recordings.js`.
+
+Os compositores expõem `recording_context(step)`, que é uma consulta curta sob
+o lock do motor. O scheduler expõe `tempo_anchor()`.
+
+Detalhes em `music-recording.md`, `music-export.md`, `offline-rendering.md` e
+`export-api.md`.

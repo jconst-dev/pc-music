@@ -119,6 +119,19 @@ def music_loop(
             composer_stop()
 
 
+def _fan_out(observers: list):
+    """One observer slot, several consumers; a single consumer is used directly."""
+    if len(observers) == 1:
+        return observers[0]
+    observers = tuple(observers)
+
+    def observe(*args, **kwargs) -> None:
+        for observer in observers:
+            observer(*args, **kwargs)
+
+    return observe
+
+
 class ApplicationRuntime:
     """Own and stop the API, musical scheduler, MIDI backend, and telemetry lifecycle."""
 
@@ -179,12 +192,37 @@ class ApplicationRuntime:
             if config.audio_diagnostics_enabled
             else None
         )
+        # Phase 13: recordings library + manager fed by the same observers.
+        self.recordings = None
+        if config.recordings_path is not None:
+            from hardware_pulse.recording.library import RecordingLibrary
+            from hardware_pulse.recording.manager import RecordingManager
+
+            try:
+                self.recordings = RecordingManager(
+                    RecordingLibrary(config.recordings_path),
+                    audio=audio,
+                    composer=composer,
+                    config=config,
+                )
+            except OSError:
+                logger.exception("Biblioteca de gravações indisponível; gravação desativada.")
+            setattr(self.composer, "recording_manager", self.recordings)
         if self.event_diagnostics is not None:
             setattr(self.composer, "audio_event_diagnostics", self.event_diagnostics)
             setattr(self.audio, "lead_event_capture", self.lead_capture)
+        render_observers = [
+            observer
+            for observer in (
+                self.lead_capture.observe_render_event if self.lead_capture is not None else None,
+                self.recordings.observe_render if self.recordings is not None else None,
+            )
+            if observer is not None
+        ]
+        if render_observers:
             observer_setter = getattr(self.audio, "set_midi_event_observer", None)
             if callable(observer_setter):
-                observer_setter(self.lead_capture.observe_render_event)
+                observer_setter(_fan_out(render_observers))
         self.server_factory = server_factory
         self.scheduler_factory = scheduler_factory
         self.sequencer_factory = sequencer_factory
@@ -241,9 +279,15 @@ class ApplicationRuntime:
             self._start_api_server()
             self.scheduler = self.scheduler_factory(self.audio, self.composer.bpm)
             self.scheduler.start(threaded=True)
+            scheduler_observers = []
             if self.event_diagnostics is not None:
                 setattr(self.composer, "audio_scheduler", self.scheduler)
-                self.scheduler.event_observer = self.lead_capture.observe_scheduler_event
+                scheduler_observers.append(self.lead_capture.observe_scheduler_event)
+            if self.recordings is not None:
+                self.recordings.scheduler = self.scheduler
+                scheduler_observers.append(self.recordings.observe_scheduler)
+            if scheduler_observers:
+                self.scheduler.event_observer = _fan_out(scheduler_observers)
 
             sequencer_options: dict[str, Any] = {
                 "after_step": self._update_for_next_step,
@@ -281,6 +325,11 @@ class ApplicationRuntime:
         if self.diagnostic_sessions is not None:
             self.diagnostic_sessions.shutdown()
         self.stop_event.set()
+        if self.recordings is not None:
+            try:
+                self.recordings.shutdown()
+            except Exception:
+                logger.exception("Falha ao finalizar gravações no encerramento.")
         server = self.server
         server_thread = self.server_thread
         scheduler = self.scheduler
@@ -361,6 +410,8 @@ class ApplicationRuntime:
 
     def _observe_musical_events(self, events, absolute_step: int, composition_snapshot) -> None:
         self.event_timeline.observe(events, absolute_step)
+        if self.recordings is not None:
+            self.recordings.observe_step(events, absolute_step)
         if self.event_diagnostics is None:
             return
         get_mapping_snapshot = getattr(self.composer, "get_mapping_snapshot", None)
