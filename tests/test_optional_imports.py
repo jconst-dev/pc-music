@@ -96,7 +96,7 @@ def test_platform_selects_dll_registration_only_on_windows(
 def test_native_library_directory_is_prepended_to_path_once_for_find_library(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Regression (Phase 12.1 native Windows run): pyfluidsynth's find_library
+    # Regression (native Windows run): pyfluidsynth's find_library
     # only scans PATH, so add_dll_directory alone left the DLL unfound.
     library_directory = tmp_path / "native"
     library_directory.mkdir()

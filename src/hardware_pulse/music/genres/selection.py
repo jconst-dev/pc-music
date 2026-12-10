@@ -12,7 +12,7 @@ import random
 from collections import deque
 from dataclasses import dataclass
 
-from hardware_pulse.music.genres.profiles import GENRES, get_genre
+from hardware_pulse.music.genres.profiles import AUTO_GENRES, GENRES, get_genre
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +40,7 @@ class GenreSelector:
             raise ValueError("Modo de gênero deve ser manual ou auto.")
         self.mode = mode
         self.current = get_genre(genre).name
-        self.allowed = tuple(get_genre(name).name for name in allowed) or tuple(GENRES)
+        self.allowed = tuple(get_genre(name).name for name in allowed) or AUTO_GENRES
         if self.current not in self.allowed:
             self.allowed = (self.current, *self.allowed)
         self.minimum_dwell_phrases = minimum_dwell_phrases

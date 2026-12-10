@@ -132,15 +132,23 @@ class StorageIOCollector(BaseCollector):
                     latency_status = MetricStatus.AVAILABLE
                     latency_value = rates.rates[time_name] / rates.rates[operation_name]
                     latency_message = None
-                samples.append(self.metric(
-                    f"storage.device.{latency_name}", latency_value, "milliseconds/op",
-                    MetricKind.GAUGE, latency_status, now, wall_time, device_id=device_id,
-                    source="psutil.disk_io_counters",
-                    measurement_scope=MeasurementScope.DEVICE,
-                    window_seconds=rates.window_seconds,
-                    derivation=f"delta({time_name}_ms) / delta({operation_name})",
-                    message=latency_message,
-                ))
+                samples.append(
+                    self.metric(
+                        f"storage.device.{latency_name}",
+                        latency_value,
+                        "milliseconds/op",
+                        MetricKind.GAUGE,
+                        latency_status,
+                        now,
+                        wall_time,
+                        device_id=device_id,
+                        source="psutil.disk_io_counters",
+                        measurement_scope=MeasurementScope.DEVICE,
+                        window_seconds=rates.window_seconds,
+                        derivation=f"delta({time_name}_ms) / delta({operation_name})",
+                        message=latency_message,
+                    )
+                )
 
         capability_status = MetricStatus.AVAILABLE if disks else MetricStatus.UNAVAILABLE
         message = None if disks else "Nenhum dispositivo de bloco visível."

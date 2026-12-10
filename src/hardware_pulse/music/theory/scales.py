@@ -31,6 +31,35 @@ SCALE_FORMULAS: dict[str, tuple[int, ...]] = {
     "mixolydian": (0, 2, 4, 5, 7, 9, 10),
     "aeolian": (0, 2, 3, 5, 7, 8, 10),
     "locrian": (0, 1, 3, 5, 6, 8, 10),
+    # modes of melodic minor (jazz convention: same ascending and descending)
+    "dorian_b2": (0, 1, 3, 5, 7, 9, 10),
+    "lydian_augmented": (0, 2, 4, 6, 8, 9, 11),
+    "lydian_dominant": (0, 2, 4, 6, 7, 9, 10),
+    "mixolydian_b6": (0, 2, 4, 5, 7, 8, 10),
+    "locrian_natural2": (0, 2, 3, 5, 6, 8, 10),
+    "altered": (0, 1, 3, 4, 6, 8, 10),
+    # modes of harmonic minor
+    "locrian_natural6": (0, 1, 3, 5, 6, 9, 10),
+    "ionian_augmented": (0, 2, 4, 5, 8, 9, 11),
+    "dorian_sharp4": (0, 2, 3, 6, 7, 9, 10),
+    "phrygian_dominant": (0, 1, 4, 5, 7, 8, 10),
+    "lydian_sharp2": (0, 3, 4, 6, 7, 9, 11),
+    "ultralocrian": (0, 1, 3, 4, 6, 8, 9),
+    # other heptatonic colours used by catalog styles
+    "harmonic_major": (0, 2, 4, 5, 7, 8, 11),
+    "double_harmonic": (0, 1, 4, 5, 7, 8, 11),
+    "hungarian_minor": (0, 2, 3, 6, 7, 8, 11),
+    "neapolitan_minor": (0, 1, 3, 5, 7, 8, 11),
+    "neapolitan_major": (0, 1, 3, 5, 7, 9, 11),
+    # bebop (eight notes: a chromatic passing tone puts chord tones on beats)
+    "bebop_dominant": (0, 2, 4, 5, 7, 9, 10, 11),
+    "bebop_major": (0, 2, 4, 5, 7, 8, 9, 11),
+    "bebop_dorian": (0, 2, 3, 4, 5, 7, 9, 10),
+    # hexatonic / other
+    "blues_major": (0, 2, 3, 4, 7, 9),
+    "augmented": (0, 3, 4, 7, 8, 11),
+    "major_hexatonic": (0, 2, 4, 5, 7, 9),
+    "minor_hexatonic": (0, 2, 3, 5, 7, 10),
 }
 
 _LETTER_STEPS: dict[str, tuple[int, ...]] = {
@@ -48,7 +77,80 @@ _LETTER_STEPS: dict[str, tuple[int, ...]] = {
     "mixolydian": (0, 1, 2, 3, 4, 5, 6),
     "aeolian": (0, 1, 2, 3, 4, 5, 6),
     "locrian": (0, 1, 2, 3, 4, 5, 6),
+    "bebop_dominant": (0, 1, 2, 3, 4, 5, 6, 6),
+    "bebop_major": (0, 1, 2, 3, 4, 4, 5, 6),
+    "bebop_dorian": (0, 1, 2, 2, 3, 4, 5, 6),
+    "blues_major": (0, 1, 2, 2, 4, 5),
+    "augmented": (0, 2, 2, 4, 4, 6),
+    "major_hexatonic": (0, 1, 2, 3, 4, 5),
+    "minor_hexatonic": (0, 1, 2, 3, 4, 6),
 }
+
+#: heptatonic scales spelled with one letter per degree
+_HEPTATONIC_EXTRA = (
+    "dorian_b2",
+    "lydian_augmented",
+    "lydian_dominant",
+    "mixolydian_b6",
+    "locrian_natural2",
+    "altered",
+    "locrian_natural6",
+    "ionian_augmented",
+    "dorian_sharp4",
+    "phrygian_dominant",
+    "lydian_sharp2",
+    "ultralocrian",
+    "harmonic_major",
+    "double_harmonic",
+    "hungarian_minor",
+    "neapolitan_minor",
+    "neapolitan_major",
+)
+_LETTER_STEPS.update({name: (0, 1, 2, 3, 4, 5, 6) for name in _HEPTATONIC_EXTRA})
+
+#: parent scale and mode number (1-based) — "modes of X" relationships
+MODE_OF: dict[str, tuple[str, int]] = {
+    **{
+        m: ("major", i + 1)
+        for i, m in enumerate(
+            ("ionian", "dorian", "phrygian", "lydian", "mixolydian", "aeolian", "locrian")
+        )
+    },
+    **{
+        m: ("melodic_minor", i + 1)
+        for i, m in enumerate(
+            (
+                "melodic_minor",
+                "dorian_b2",
+                "lydian_augmented",
+                "lydian_dominant",
+                "mixolydian_b6",
+                "locrian_natural2",
+                "altered",
+            )
+        )
+    },
+    **{
+        m: ("harmonic_minor", i + 1)
+        for i, m in enumerate(
+            (
+                "harmonic_minor",
+                "locrian_natural6",
+                "ionian_augmented",
+                "dorian_sharp4",
+                "phrygian_dominant",
+                "lydian_sharp2",
+                "ultralocrian",
+            )
+        )
+    },
+}
+
+
+def rotate_formula(formula: tuple[int, ...], mode_number: int) -> tuple[int, ...]:
+    """Mode ``mode_number`` (1-based) of a formula, re-based on its new tonic."""
+    start = formula[(mode_number - 1) % len(formula)]
+    return tuple(sorted((value - start) % 12 for value in formula))
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,15 +351,8 @@ def melodic_minor(tonic: Note | str, *, convention: str = "jazz", ascending: boo
 
 
 def mode(tonic: Note | str, name: str) -> Scale:
+    """A mode of the major, melodic minor or harmonic minor families."""
     normalized = name.lower().replace(" ", "_")
-    if normalized not in {
-        "ionian",
-        "dorian",
-        "phrygian",
-        "lydian",
-        "mixolydian",
-        "aeolian",
-        "locrian",
-    }:
-        raise ValueError(f"Modo diatônico desconhecido: {name!r}.")
+    if normalized not in MODE_OF:
+        raise ValueError(f"Modo desconhecido: {name!r}.")
     return build_scale(tonic, normalized)

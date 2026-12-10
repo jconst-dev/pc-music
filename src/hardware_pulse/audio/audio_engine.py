@@ -54,7 +54,7 @@ def add_native_library_search_path(
     # pyfluidsynth locates the DLL with ctypes.util.find_library, which on
     # Windows scans only PATH (add_dll_directory affects dependent loads, not
     # that search). Prepend the verified directory once so the configured DLL
-    # is found without a launcher-side PATH workaround (Phase 12.1 native defect).
+    # is found without a launcher-side PATH workaround.
     entries = os.environ.get("PATH", "").split(os.pathsep)
     if not any(os.path.normcase(entry) == os.path.normcase(str(path)) for entry in entries):
         os.environ["PATH"] = os.pathsep.join([str(path), *[e for e in entries if e]])
@@ -114,7 +114,7 @@ class AudioEngine:
         self._dsp_ms: deque[float] = deque(maxlen=4096)
         self._command_to_render_ms: deque[float] = deque(maxlen=4096)
         self._pending_event_commands: deque[tuple[float, float, bool]] = deque(maxlen=2048)
-        # Event lifecycle counters (Phase 12.1): applied = handed to the synth
+        # Event lifecycle counters: applied = handed to the synth
         # (note_on executed, not suppressed); rendered = included in a PCM block
         # that was synthesised; consumed = that block's frames were pulled by the
         # device callback (marks bounded; older marks count as consumed).
@@ -141,7 +141,7 @@ class AudioEngine:
         self._program_fallback_by_channel: dict[int, tuple[tuple[int, int], tuple[int, int]]] = {}
         self._requested_program_by_channel: dict[int, tuple[int, int]] = {}
         self._requested_controls_by_channel: dict[int, tuple[int, int, int]] = {}
-        # Mixer overrides (Phase 12.1.4): applied immediately as CC7/CC10 and to
+        # Mixer overrides: applied immediately as CC7/CC10 and to
         # every later per-event channel_controls, so event values never undo them.
         self._mix_overrides: dict[int, tuple[int | None, int | None]] = {}
         self._event_controls_by_channel: dict[int, tuple[int, int, int]] = {}
@@ -234,6 +234,7 @@ class AudioEngine:
         self._stream = sounddevice.OutputStream(
             samplerate=audio_format.sample_rate,
             blocksize=self.config.buffer_size,
+            latency=self.config.audio_latency if self.config.audio_latency is not None else "low",
             device=self.config.audio_device,
             channels=audio_format.channels,
             dtype=audio_format.sample_format,
@@ -392,7 +393,7 @@ class AudioEngine:
     def set_midi_event_observer(self, observer: Any | None) -> None:
         self._midi_event_observer = observer
 
-    # ------------------------------------------------------------------ Phase 13
+    # ------------------------------------------------------------- recordings
     def attach_recorder(self, recorder: Any) -> bool:
         """Add a user recorder to the device callback; False without a PCM stream."""
         callback = self._callback
@@ -456,7 +457,7 @@ class AudioEngine:
         if not self.config.audio_diagnostics_enabled:
             raise ValueError("A seleção de presets exige PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED.")
         if program not in DIAGNOSTIC_PROGRAMS:
-            raise ValueError("Programa fora da lista de comparação diagnóstica Fase 8.1.")
+            raise ValueError("Programa fora da lista de comparação diagnóstica.")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout precisa ser finito e positivo.")
         channel = self._channel_for(instrument)
@@ -1293,7 +1294,12 @@ class AudioEngine:
                 self._level_history.append(
                     (block.generated_at_monotonic, processed.peak, processed.rms)
                 )
-                if not self._stream_started_event.is_set():
+                # Before the stream opens, keep rendering until the prebuffer target
+                # is reached; only then wait for the device to start consuming.
+                if (
+                    not self._stream_started_event.is_set()
+                    and self._buffer.occupancy_blocks >= self.config.audio_prebuffer_blocks
+                ):
                     while not self._stop_event.is_set() and not self._stream_started_event.wait(
                         timeout=0.1
                     ):

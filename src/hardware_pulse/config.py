@@ -461,7 +461,7 @@ class OrchestrationConfig:
 
 @dataclass(frozen=True, slots=True)
 class GenreConfig:
-    """Opt-in Phase 10 genre composer (requires the autonomous composer mode)."""
+    """Opt-in genre composer (requires the autonomous composer mode)."""
 
     enabled: bool = False
     mode: str = "manual"
@@ -504,7 +504,7 @@ class GenreConfig:
 
 @dataclass(frozen=True, slots=True)
 class LongFormConfig:
-    """Opt-in Phase 11 long-form composition (requires the Phase 10 genre composer)."""
+    """Opt-in long-form composition (requires the genre composer)."""
 
     enabled: bool = False
     form: str = "auto"
@@ -573,6 +573,8 @@ class AppConfig:
     audio_channels: int = 2
     audio_queue_blocks: int = 4
     audio_prebuffer_blocks: int = 1
+    # Device-side output latency in seconds; None keeps PortAudio's low-latency default.
+    audio_latency: float | None = None
     sequencer_lookahead_ms: int = 60
     # None disables persistence (direct construction, tests); from_env enables it.
     preferences_path: Path | None = None
@@ -640,6 +642,12 @@ class AppConfig:
             raise ConfigurationError(
                 "PC_MUSIC_AUDIO_PREBUFFER_BLOCKS deve estar entre 1 e AUDIO_QUEUE_BLOCKS."
             )
+        if self.audio_latency is not None and (
+            isinstance(self.audio_latency, bool)
+            or not isinstance(self.audio_latency, (int, float))
+            or not 0 < self.audio_latency <= 1
+        ):
+            raise ConfigurationError("PC_MUSIC_AUDIO_LATENCY deve estar entre 0 e 1 segundo.")
         if (
             isinstance(self.sequencer_lookahead_ms, bool)
             or not isinstance(self.sequencer_lookahead_ms, int)
@@ -683,9 +691,7 @@ class AppConfig:
         if not isinstance(self.genres, GenreConfig):
             raise ConfigurationError("genres precisa ser GenreConfig.")
         if self.genres.enabled and self.composition.mode != "autonomous":
-            raise ConfigurationError(
-                "Os gêneros da Fase 10 exigem PC_MUSIC_COMPOSER_MODE=autonomous."
-            )
+            raise ConfigurationError("Os gêneros exigem PC_MUSIC_COMPOSER_MODE=autonomous.")
         if self.genres.enabled and self.orchestration.enabled:
             raise ConfigurationError(
                 "PC_MUSIC_GENRES_ENABLED e PC_MUSIC_ORCHESTRATION_ENABLED são exclusivos: "
@@ -696,7 +702,7 @@ class AppConfig:
         if self.longform.enabled and not self.genres.enabled:
             raise ConfigurationError(
                 "PC_MUSIC_LONGFORM_ENABLED exige PC_MUSIC_GENRES_ENABLED=true: a composição "
-                "de longo prazo dirige o compositor de gêneros da Fase 10."
+                "de longo prazo dirige o compositor de gêneros."
             )
         allowed_levels = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
         if self.logging_level.upper() not in allowed_levels:
@@ -739,6 +745,8 @@ class AppConfig:
             audio_channels = int(values.get("PC_MUSIC_AUDIO_CHANNELS", "2"))
             audio_queue_blocks = int(values.get("PC_MUSIC_AUDIO_QUEUE_BLOCKS", "4"))
             audio_prebuffer_blocks = int(values.get("PC_MUSIC_AUDIO_PREBUFFER_BLOCKS", "1"))
+            audio_latency_setting = (values.get("PC_MUSIC_AUDIO_LATENCY") or "").strip()
+            audio_latency = float(audio_latency_setting) if audio_latency_setting else None
             sequencer_lookahead_ms = int(values.get("PC_MUSIC_SEQUENCER_LOOKAHEAD_MS", "60"))
             audio_master_volume = float(values.get("PC_MUSIC_AUDIO_MASTER_VOLUME", "0.25"))
             audio_effects_enabled = _parse_bool(
@@ -984,6 +992,7 @@ class AppConfig:
             audio_channels=audio_channels,
             audio_queue_blocks=audio_queue_blocks,
             audio_prebuffer_blocks=audio_prebuffer_blocks,
+            audio_latency=audio_latency,
             sequencer_lookahead_ms=sequencer_lookahead_ms,
             preferences_path=_preferences_path(values.get("PC_MUSIC_PREFERENCES_FILE"), root),
             recordings_path=_recordings_path(values.get("PC_MUSIC_RECORDINGS_DIR"), root),

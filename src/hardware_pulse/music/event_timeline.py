@@ -16,7 +16,7 @@ class EventTimeline:
 
     "Dispatched" means handed by the sequencer to the scheduler at its step. It
     does not prove the synthesizer rendered the note (that confirmation exists
-    only in the Phase 8.1 Lead capture).
+    only in the diagnostic Lead capture).
     """
 
     def __init__(self, capacity: int = 600, clock=time.monotonic) -> None:

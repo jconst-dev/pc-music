@@ -1,4 +1,4 @@
-"""Phase 11 runtime: the Phase 10 genre engine driven by a long-form director.
+"""Long-form runtime: the genre engine driven by a long-form director.
 
 One decision chain per composition: ``LongFormDirector`` (structure) →
 ``plan_genre_phrase`` (local) → the same dispatch, sequencer, scheduler and
@@ -164,6 +164,8 @@ class LongFormComposerEngine(GenreComposerEngine):
                 previous_role_count=self._previous_role_count,
                 maximum_polyphony=self.genre_config.maximum_polyphony,
                 directive=plan.directive,
+                engine=self._genre_engine(profile.name),
+                ensemble=self._ensemble_locked(profile),
             )
         phrase = plan_genre_phrase(**inputs)
         with self._condition:
@@ -198,7 +200,7 @@ class LongFormComposerEngine(GenreComposerEngine):
                 self._checkpoint = None  # never retract across a composition boundary
 
     def _add_bridge_locked(self, phrase: Any, index: int, start_step: int, steps: int) -> None:
-        """Musical link across the rest between compositions (Phase 12.1.6).
+        """Musical link across the rest between compositions.
 
         The pad (or harmony) holds the root and fifth of the final chord softly
         and ends one step before the next composition begins, so the next

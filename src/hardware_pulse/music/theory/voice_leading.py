@@ -35,6 +35,7 @@ class VoiceLeadingWeights:
     tendency_failure: float = 4.0
     maximum_leap_semitones: int = 7
     preferred_spacing_semitones: int = 12
+    parallel_perfects: float = 0.0  # cost per parallel 5th/8ve pair (chorale style)
 
     def __post_init__(self) -> None:
         numeric = (
@@ -44,6 +45,7 @@ class VoiceLeadingWeights:
             self.wide_spacing,
             self.common_tone_reward,
             self.tendency_failure,
+            self.parallel_perfects,
         )
         if any(
             isinstance(value, bool)
@@ -90,6 +92,40 @@ class VoicingCandidate:
         object.__setattr__(self, "pitches", tuple(self.pitches))
 
 
+def parallel_perfect_pairs(previous: Sequence[int], current: Sequence[int]) -> int:
+    """Voice pairs moving in parallel perfect fifths or octaves/unisons."""
+    count = 0
+    for i in range(len(previous)):
+        for j in range(i + 1, len(previous)):
+            before = abs(previous[j] - previous[i]) % 12
+            after = abs(current[j] - current[i]) % 12
+            moved = previous[i] != current[i] and previous[j] != current[j]
+            same_dir = (current[i] - previous[i]) * (current[j] - previous[j]) > 0
+            if moved and same_dir and before == after and after in (0, 7):
+                count += 1
+    return count
+
+
+#: style presets: chorale forbids parallels and favours smooth motion; rock/pop
+#: power-chord styles move parallel by design; jazz comping favours minimal motion
+STYLE_WEIGHTS: dict[str, VoiceLeadingWeights] = {
+    "chorale": VoiceLeadingWeights(parallel_perfects=10.0, tendency_failure=6.0),
+    "jazz_comping": VoiceLeadingWeights(
+        movement=1.4,
+        common_tone_reward=1.5,
+        maximum_leap_semitones=4,
+        preferred_spacing_semitones=9,
+    ),
+    "pop": VoiceLeadingWeights(tendency_failure=1.0),
+    "power_chords": VoiceLeadingWeights(
+        movement=0.3, common_tone_reward=0.0, tendency_failure=0.0, maximum_leap_semitones=12
+    ),
+    "orchestral": VoiceLeadingWeights(
+        parallel_perfects=4.0, wide_spacing=0.02, preferred_spacing_semitones=16
+    ),
+}
+
+
 def score_voice_leading(
     previous: Sequence[int],
     current: Sequence[int],
@@ -122,6 +158,7 @@ def score_voice_leading(
     crossings = sum(current[index] >= current[index + 1] for index in range(len(current) - 1))
     gaps = [current[index + 1] - current[index] for index in range(len(current) - 1)]
     wide_gaps = sum(value > weights.preferred_spacing_semitones for value in gaps)
+    parallels = parallel_perfect_pairs(previous, current)
     unresolved = sum(
         1
         for before, after in zip(previous, current, strict=True)
@@ -134,6 +171,7 @@ def score_voice_leading(
         wide_gaps * weights.wide_spacing,
         -common * weights.common_tone_reward,
         unresolved * weights.tendency_failure,
+        parallels * weights.parallel_perfects,
     )
     explanation = (
         f"movimento total: {movement} semitons",
@@ -143,6 +181,8 @@ def score_voice_leading(
         f"espaçamentos acima do preferido: {wide_gaps}",
         f"resoluções de tendência ausentes: {unresolved}",
     )
+    if weights.parallel_perfects:
+        explanation += (f"quintas/oitavas paralelas: {parallels}",)
     return VoiceLeadingScore(
         sum(terms),
         movement,

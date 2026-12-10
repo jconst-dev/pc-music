@@ -232,7 +232,7 @@ class MusicalScheduler:
             self._condition.notify_all()
 
     def tempo_anchor(self) -> tuple[float, float, float]:
-        """(beat, monotonic time, bpm) of the current tempo anchor (Phase 13 journal)."""
+        """(beat, monotonic time, bpm) of the current tempo anchor (recording journal)."""
         with self._condition:
             return (self._anchor_beat, self._anchor_time, self._bpm)
 

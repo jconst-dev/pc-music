@@ -191,6 +191,7 @@ def test_audio_config_parses_and_bounds_pipeline_settings(tmp_path) -> None:
             "PC_MUSIC_AUDIO_CHANNELS": "2",
             "PC_MUSIC_AUDIO_QUEUE_BLOCKS": "3",
             "PC_MUSIC_AUDIO_PREBUFFER_BLOCKS": "2",
+            "PC_MUSIC_AUDIO_LATENCY": "0.1",
             "PC_MUSIC_AUDIO_MASTER_VOLUME": "0.2",
             "PC_MUSIC_AUDIO_EFFECTS_ENABLED": "false",
             "PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED": "true",
@@ -200,6 +201,8 @@ def test_audio_config_parses_and_bounds_pipeline_settings(tmp_path) -> None:
     assert settings.audio_backend == "disabled"
     assert settings.audio_queue_blocks == 3
     assert settings.audio_prebuffer_blocks == 2
+    assert settings.audio_latency == 0.1
+    assert AppConfig().audio_latency is None
     assert settings.audio_master_volume == 0.2
     assert settings.audio_effects_enabled is False
     assert settings.audio_diagnostics_enabled is True
@@ -210,3 +213,6 @@ def test_audio_config_parses_and_bounds_pipeline_settings(tmp_path) -> None:
         AppConfig(audio_master_volume=0.75)
     with pytest.raises(ValueError, match="PREBUFFER_BLOCKS"):
         AppConfig(audio_queue_blocks=1, audio_prebuffer_blocks=2)
+    for bad in (0, -0.1, 1.5, True):
+        with pytest.raises(ValueError, match="AUDIO_LATENCY"):
+            AppConfig(audio_latency=bad)

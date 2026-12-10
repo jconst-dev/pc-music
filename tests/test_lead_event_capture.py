@@ -70,9 +70,7 @@ def test_capture_counts_motif_reuse_per_phrase_and_correlates_pcm_on_monotonic_t
     event_index = 0
     for phrase in range(2):
         for offset, pitch in enumerate((60, 62)):
-            event = MusicalEvent(
-                f"lead-{event_index}", "lead", pitch, 70, event_index * 0.5, 0.25
-            )
+            event = MusicalEvent(f"lead-{event_index}", "lead", pitch, 70, event_index * 0.5, 0.25)
             capture.observe_step(
                 (event,),
                 phrase * 2 + offset,
@@ -80,23 +78,27 @@ def test_capture_counts_motif_reuse_per_phrase_and_correlates_pcm_on_monotonic_t
             )
             on_time = now + event_index * 0.01
             off_time = on_time + 0.01
-            capture.observe_scheduler_event(
-                "scheduled", event, on_time, on_time, off_time
-            )
+            capture.observe_scheduler_event("scheduled", event, on_time, on_time, off_time)
             capture.observe_scheduler_event("note_on", event, on_time, on_time)
             capture.observe_render_event(
-                "note_on", event.event_id, 480_000 + event_index * 480, on_time,
-                submitted_at=on_time, deadline=on_time,
+                "note_on",
+                event.event_id,
+                480_000 + event_index * 480,
+                on_time,
+                submitted_at=on_time,
+                deadline=on_time,
             )
             capture.observe_scheduler_event("note_off", event, off_time, off_time)
             capture.observe_render_event(
-                "note_off", event.event_id, 481_200 + event_index * 480, off_time,
-                submitted_at=off_time, deadline=off_time,
+                "note_off",
+                event.event_id,
+                481_200 + event_index * 480,
+                off_time,
+                submitted_at=off_time,
+                deadline=off_time,
             )
             event_index += 1
-    capture.set_pcm_snapshot(
-        "start", {"captured_at_monotonic": now - 1, "diagnostics": {}}
-    )
+    capture.set_pcm_snapshot("start", {"captured_at_monotonic": now - 1, "diagnostics": {}})
     capture.set_pcm_snapshot(
         "end",
         {

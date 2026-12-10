@@ -234,6 +234,9 @@ def main() -> int:
             print(
                 f"{genre:11s} seed={seed} planned={counts.get('planned')} "
                 f"played={counts.get('played', 0)} cut={counts.get('cut', 0)} "
+                f"outside_window={counts.get('outside_window', 0)} "
+                f"at_stop={counts.get('at_stop', 0)} "
+                f"planned_only={counts.get('planned_only', 0)} "
                 f"comps={len(run['compositions'])} gaps={run['planning_gaps']} "
                 f"problems={len(run['problems'])} wall={run['wall_seconds']}s",
                 flush=True,

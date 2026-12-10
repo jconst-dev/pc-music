@@ -1,13 +1,13 @@
 """Dynamic line mixer: stable line ids, channel-level mute/solo and mix overrides.
 
-Lines are identified by ``line:<role>``. In the Phase 10/11 genre composers each
+Lines are identified by ``line:<role>``. In the genre and long-form composers each
 role owns a fixed MIDI channel (``ROLE_CHANNELS``), so a formation change can
 never move a control to another channel. Mute/solo use the audio backend's
 channel mute, which runs on the synth owner thread and releases every sounding
-note of the channel (no stuck notes). Volume/pan overrides (Phase 12.1.4) go to
+note of the channel (no stuck notes). Volume/pan overrides go to
 the audio backend's synth owner and are sent immediately as CC7/CC10 — notes
 already sounding change too — and every later per-event channel control keeps
-the override. Phase 9 orchestration allocates channels dynamically, so there
+the override. Orchestration mode allocates channels dynamically, so there
 the mix is delegated to its role controls. This is MIDI CC per channel, not an
 independent PCM mix or stems.
 """
@@ -257,7 +257,7 @@ class LineMixer:
     def _apply(self) -> dict[str, Any]:
         """Send only channel mute changes; audio releases notes of muted channels."""
         if self.source == "orchestration":
-            # Phase 9 allocates channels dynamically: delegate to its role controls.
+            # Orchestration allocates channels dynamically: delegate to its role controls.
             role_mute = getattr(self.composer, "set_role_muted", None)
             solo = getattr(self.composer, "set_solo", None)
             if not callable(role_mute) or not callable(solo):

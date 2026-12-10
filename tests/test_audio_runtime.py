@@ -64,6 +64,7 @@ class FakeProcessor:
 
 class FakeStream:
     def __init__(self, **kwargs):
+        self.kwargs = kwargs
         self.callback = kwargs["callback"]
         self.latency = 0.012
         self.started = False
@@ -110,6 +111,7 @@ def test_pcm_backend_serializes_synth_access_and_measures_block_quantization(
     )
     engine = audio_engine_module.AudioEngine(config)
     assert engine._stream.started is True
+    assert engine._stream.kwargs["latency"] == "low"
     assert engine._buffer.occupancy_blocks <= config.audio_queue_blocks
     assert (
         engine.get_diagnostic_state()["prebuffer"]["blocks_at_stream_start"]
@@ -153,6 +155,46 @@ def test_pcm_backend_serializes_synth_access_and_measures_block_quantization(
     assert ("off", 0, 60) in native.calls
     assert native.closed is True
     assert engine.get_diagnostics().state == "stopped"
+
+
+def test_prebuffer_larger_than_one_block_fills_before_the_stream_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Regression: the producer paused after its first block until the stream
+    # started, so PC_MUSIC_AUDIO_PREBUFFER_BLOCKS > 1 always timed out at startup.
+    soundfont = tmp_path / "verified-by-test.sf2"
+    soundfont.touch()
+    native = FakeNativeSynth(44_100, soundfont)
+    monkeypatch.setattr(audio_engine_module, "FluidSynthPCM", lambda *args: native)
+    monkeypatch.setattr(audio_engine_module, "StatefulEffects", lambda sample_rate: FakeEffects())
+    monkeypatch.setattr(audio_engine_module, "PCMProcessor", FakeProcessor)
+    monkeypatch.setattr(audio_engine_module, "load_sounddevice", lambda: FakeSoundDevice())
+    monkeypatch.setattr(
+        audio_engine_module,
+        "validate_output_device",
+        lambda sounddevice, device, audio_format: (
+            {"max_output_channels": 2, "default_samplerate": 44_100},
+            "test output",
+            1,
+        ),
+    )
+    config = AppConfig(
+        soundfont_path=soundfont,
+        audio_backend="pcm",
+        audio_queue_blocks=4,
+        audio_prebuffer_blocks=3,
+        audio_latency=0.1,
+        buffer_size=128,
+    )
+    engine = audio_engine_module.AudioEngine(config)
+    try:
+        assert engine._stream.started is True
+        assert engine._stream.kwargs["latency"] == 0.1
+        prebuffer = engine.get_diagnostic_state()["prebuffer"]
+        assert prebuffer["blocks_at_stream_start"] >= 3
+        assert engine._buffer.occupancy_blocks <= config.audio_queue_blocks
+    finally:
+        engine.shutdown()
 
 
 def test_diagnostic_role_mute_is_applied_on_synth_worker_without_restart(

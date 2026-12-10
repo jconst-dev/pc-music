@@ -1,4 +1,4 @@
-"""Phase 12.1: the native-summary tool computes deltas and verdicts (fixture data only)."""
+"""The native-summary tool computes deltas and verdicts (fixture data only)."""
 
 from __future__ import annotations
 

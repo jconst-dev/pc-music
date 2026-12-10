@@ -1,7 +1,7 @@
 import { get, send } from '../api.js';
 import { button, card, el, feedback, fmt, fmtBytes, rows, setText } from '../dom.js';
 
-// Recordings area (Phase 13): live recording controls, history and exports.
+// Recordings area: live recording controls, history and exports.
 // Every state shown here comes from the backend; actions report the backend's
 // confirmation or its error, never an optimistic success.
 

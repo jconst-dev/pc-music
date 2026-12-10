@@ -1,4 +1,4 @@
-"""Phase 10: genres, harmony, meters/tempo, lines, counterpoint, articulation, runtime."""
+"""Genres, harmony, meters/tempo, lines, counterpoint, articulation, runtime."""
 
 from __future__ import annotations
 
@@ -76,6 +76,7 @@ def dims(level: float, **overrides: float) -> dict[str, float]:
 def plan(
     genre: str,
     *,
+    engine=None,
     seed: int = 1,
     level: float = 0.6,
     meter: Meter | None = None,
@@ -97,6 +98,7 @@ def plan(
         rng=random.Random(seed),
         humanize_seed=seed * 31 + index,
         phrase_index=index,
+        **({"engine": engine} if engine is not None else {}),
     )
 
 
@@ -226,8 +228,12 @@ def test_pedal_creates_slash_chords_without_changing_roots() -> None:
 def test_advanced_harmony_devices_are_executed_in_jazz_and_bounded() -> None:
     devices: Counter[str] = Counter()
     extensions = 0
+    # the generic reharmonizer (the jazz engine owns a chart, so its own
+    # reharmonization is tested in test_genre_engines)
+    from hardware_pulse.music.engines.sampling import legacy_engine
+
     for seed in range(12):
-        phrase = plan("jazz", seed=seed, level=0.85)
+        phrase = plan("jazz", seed=seed, level=0.85, engine=legacy_engine("jazz"))
         for decision in phrase.reharmonization:
             devices[decision["device"]] += 1
         extensions += sum(bool(slot.chord.extensions) for slot in phrase.slots)
@@ -244,7 +250,12 @@ def test_advanced_harmony_devices_are_executed_in_jazz_and_bounded() -> None:
 
 
 def test_eight_typed_genres_differ_beyond_bpm_and_timbre() -> None:
-    assert set(GENRE_NAMES) == {
+    from hardware_pulse.music.genres.profiles import AUTO_GENRES
+
+    # Specialized-engine styles (hard_rock, ...) are manual-only; the automatic set is unchanged
+    assert set(GENRE_NAMES) >= set(AUTO_GENRES) and "hard_rock" in GENRE_NAMES
+    assert "hard_rock" not in AUTO_GENRES
+    assert set(AUTO_GENRES) == {
         "lofi",
         "jazz",
         "ambient",
@@ -264,6 +275,7 @@ def test_eight_typed_genres_differ_beyond_bpm_and_timbre() -> None:
             tuple(sorted(profile.harmony.devices)),
         )
         for name, profile in GENRES.items()
+        if name in AUTO_GENRES
     }
     assert len(set(signatures.values())) == 8
 
@@ -461,8 +473,30 @@ def test_melody_uses_classified_non_chord_tones_and_bounded_repetition() -> None
 
 
 def test_riff_repetition_is_legitimate_and_counted() -> None:
-    phrase = plan("rock", level=0.8)
-    assert phrase.line_stats.get("melody_repeated_bars", 0) >= 1
+    # The rock melody comes from the engine's song form, so the
+    # (legitimate) restatement of hooks is measured across a song.
+    from hardware_pulse.music.engines.rock import ClassicRockEngine
+
+    engine = ClassicRockEngine()
+    repeated = 0
+    for index in range(10):
+        profile = GENRES["rock"]
+        phrase = plan_genre_phrase(
+            genre=profile,
+            key=KeyContext(Note.parse("C"), profile.modes[0][0]),
+            meter=profile.meters[0][0],
+            quarter_bpm=100,
+            measures=4,
+            dims=dims(0.8),
+            neutral=False,
+            programs={role.role: role.programs[0] for role in profile.roles},
+            rng=random.Random(index),
+            humanize_seed=index,
+            phrase_index=index,
+            engine=engine,
+        )
+        repeated += phrase.line_stats.get("melody_repeated_bars", 0)
+    assert repeated >= 1
 
 
 # --------------------------------------------------------------------------- articulation

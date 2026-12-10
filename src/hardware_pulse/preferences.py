@@ -1,4 +1,4 @@
-"""Persisted user preferences (Phase 12.1.8).
+"""Persisted user preferences.
 
 A small, versioned JSON file holding only what the user chose through the
 dashboard and is safe to restore on start-up:
@@ -30,11 +30,12 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from hardware_pulse.storage import atomic_write_json
 
 SCHEMA_VERSION = 1
 MAX_FILE_BYTES = 64 * 1024
@@ -212,24 +213,11 @@ class PreferencesStore:
             return self.snapshot_locked()
 
     def _write_locked(self, document: dict[str, Any]) -> None:
-        payload = dict(document, saved_at=self._clock())
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(
-            prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent
-        )
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, indent=2, sort_keys=True)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
+            atomic_write_json(self.path, dict(document, saved_at=self._clock()))
         except OSError as exc:
             self.write_errors += 1
             self.last_write_error = str(exc)
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
             raise
 
     def reset(self) -> dict[str, Any]:

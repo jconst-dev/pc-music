@@ -2,7 +2,7 @@
 
 Each articulation maps to an explicit realization class: duration/velocity/onset,
 note patterns (tremolo, trill, glissando, ornament, strum), CC11 expression
-(channel-wide), GM preset choice (pizzicato strings) and, since Phase 12.1,
+(channel-wide), GM preset choice (pizzicato strings) and
 per-note MIDI controls carried by ``MusicalEvent.controls``: vibrato (CC1 ramp),
 portamento (CC65 + CC5), sustain (CC64) and bend (pitch-bend scoop). Controls
 are tick offsets here and become beat offsets in the engine; the scheduler
@@ -37,6 +37,11 @@ REALIZATION: dict[str, tuple[str, str]] = {
     "vibrato": ("control_change", "rampa CC1 na segunda metade da nota"),
     "portamento": ("control_change", "CC65 127 + CC5 tempo, com duração legato"),
     "bend": ("pitch_bend", "scoop de -1 semitom até o centro no primeiro quarto da nota"),
+    "bend_full": (
+        "pitch_bend",
+        "bend de tom inteiro: parte de -2 semitons (limite da faixa GM ±2) e sobe ao alvo "
+        "na primeira metade da nota",
+    ),
 }
 VIBRATO_DEPTHS = (24, 44, 60, 72)
 PORTAMENTO_TIME = 40
@@ -72,6 +77,17 @@ def control_points(art: str, duration: int) -> tuple:
         return ((0, "cc", PORTAMENTO_TIME, 5), (0, "cc", 127, 65))
     if art == "sustain":
         return ((0, "cc", 127, 64),)
+    if art == "bend_full" and duration >= 240:
+        span = max(BEND_STEPS, duration // 2)
+        return tuple(
+            (
+                index * span // BEND_STEPS,
+                PITCH_BEND,
+                -2 * SEMITONE_BEND * (BEND_STEPS - index) // BEND_STEPS,
+                None,
+            )
+            for index in range(BEND_STEPS + 1)
+        )
     if art == "bend" and duration >= 120:
         span = max(BEND_STEPS, duration // 4)
         return tuple(
@@ -308,7 +324,7 @@ AGOGIC_MAX_TICKS = 36  # 960 ticks per quarter: ≤ 3.75 % of a beat
 
 
 def agogic_shaping(frame: PhraseFrame, notes: list[RenderedNote]) -> list[RenderedNote]:
-    """Intra-bar expressive micro-timing for the melody (Phase 12.1.6).
+    """Intra-bar expressive micro-timing for the melody.
 
     The climax note arrives slightly late (agogic accent) and the phrase-final
     melody note is held back (local ritardando). Offsets are bounded

@@ -1,4 +1,4 @@
-"""Phase 13: SMF encoding and session -> MIDI export, checked with an independent reader (mido)."""
+"""SMF encoding and session -> MIDI export, checked with an independent reader (mido)."""
 
 import io
 
@@ -219,3 +219,60 @@ def test_same_pitch_overlap_in_planned_export_is_truncated_not_stuck():
             events.append((tick, message.type if message.velocity else "note_off"))
     assert events[:3] == [(0, "note_on"), (960, "note_off"), (960, "note_on")]
     assert report.overlaps_truncated == 1
+
+
+def test_notes_due_after_the_stop_are_outside_the_window_not_lost():
+    """Regression (metal export, seed 1): a note planned inside the lookahead but
+    due after the recording stopped was reported as "planned_only"."""
+    records = [
+        {"t": "header", "version": 1},
+        {"t": "anchor", "step": 0, "beat": 0.0, "mono": 0.0, "bpm": 120.0},
+        _ev("played", 0.0, 1.0),
+        {"t": "on", "id": "played", "deadline": 0, "mono": 0},
+        _ev("pending", 1.0, 1.0),  # due at 0.5 s, before the stop, never dispatched
+        _ev("after", 4.2, 0.5),  # due at 2.1 s, after the stop at 2.0 s
+        {"t": "footer", "complete": True, "stop_mono": 2.0},
+    ]
+    model = build_model(records)
+    assert model.counts() == {"planned": 3, "played": 1, "planned_only": 1, "outside_window": 1}
+    _data, report = export_midi(model, mode="performance")
+    assert report.notes_excluded == {"planned_only": 1, "outside_window": 1}
+    # without the stop instant (old journals) nothing is reclassified
+    old = build_model(records[:-1] + [{"t": "footer", "complete": True}])
+    assert old.counts().get("outside_window") is None
+
+
+def test_notes_due_within_one_tick_before_the_stop_are_reported_at_stop():
+    """Regression (hard rock export, seed 1): notes due 0–2 ms before the stop
+    were planned in time but the stop came before the scheduler tick."""
+    records = [
+        {"t": "header", "version": 1},
+        {"t": "anchor", "step": 0, "beat": 0.0, "mono": 0.0, "bpm": 120.0},
+        _ev("played", 0.0, 1.0),
+        {"t": "on", "id": "played", "deadline": 0, "mono": 0},
+        _ev("edge", 3.996, 0.5),  # due 2 ms before the stop at 2.0 s
+        _ev("missed", 2.0, 0.5),  # due 1 s before the stop: a real undispatched note
+        {"t": "footer", "complete": True, "stop_mono": 2.0},
+    ]
+    counts = build_model(records).counts()
+    assert counts == {"planned": 3, "played": 1, "at_stop": 1, "planned_only": 1}
+
+
+def test_theme_marker_is_written_once_per_theme_change():
+    ctx = {
+        "t": "ctx",
+        "step": 16,
+        "phrase": 1,
+        "phrase_start_beat": 4.0,
+        "bar_beats": 4.0,
+        "meter": "4/4",
+        "key_tonic": "C",
+        "key_mode": "major",
+        "genre": "jazz",
+        "theme": "Noite",
+        "instrumentation": "solo",
+    }
+    model = _session(_ev("a", 0.0, 1.0), _ev("b", 5.0, 1.0), extra=[ctx])
+    data, _ = export_midi(model)
+    markers = [m.text for m in _read(data).tracks[0] if m.type == "marker"]
+    assert markers.count("tema: Noite") == 1

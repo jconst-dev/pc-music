@@ -1,9 +1,9 @@
 """Long-range tonal planning and contextual modulation.
 
-Reuses Phase 6 ``compare_keys`` (common tones and pivot chords) and
+Reuses the theory engine's ``compare_keys`` (common tones and pivot chords) and
 ``modulation_from_pivot``. Distinguishes four kinds of tonal events:
 
-* local tonicization / modal borrowing — Phase 10 harmony devices inside a
+* local tonicization / modal borrowing — genre harmony devices inside a
   phrase (counted from phrase output, never planned here);
 * mode change — same tonic, different mode (parallel/modal shift);
 * structural modulation — a new key region for a section, prepared,
@@ -48,6 +48,15 @@ GENRE_RELATIONS: dict[str, dict[str, float]] = {
     "ambient": {"modal_shift": 1.3, "parallel": 1.0, "mediant": 0.8, "relative": 0.7},
     "rock": {"relative": 1.0, "subdominant": 1.0, "dominant": 0.8, "supertonic": 0.6},
     "metal": {"relative": 1.0, "chromatic_mediant": 1.0, "parallel": 0.7, "supertonic": 0.6},
+    # plagal / Mixolydian orientation (I–bVII–IV): subdominant first; design choice
+    "hard_rock": {"subdominant": 1.0, "relative": 0.8, "dominant": 0.6, "supertonic": 0.6},
+    "progressive_metal": {"chromatic_mediant": 1.0, "relative": 0.6, "supertonic": 0.5},
+    "symphonic_metal": {"relative": 1.0, "supertonic": 0.7, "chromatic_mediant": 0.5},
+    "power_metal": {"supertonic": 1.0, "relative": 0.8, "dominant": 0.6},
+    "pop_rock": {"relative": 1.0, "subdominant": 0.9, "dominant": 0.8, "supertonic": 0.6},
+    "blues_rock": {"subdominant": 1.0, "relative": 0.6, "dominant": 0.6},
+    "alternative_rock": {"relative": 1.0, "mediant": 0.8, "supertonic": 0.6, "subdominant": 0.6},
+    "progressive_rock": {"dominant": 1.0, "relative": 0.8, "mediant": 0.6, "supertonic": 0.6},
     "electronic": {"relative": 1.2, "modal_shift": 0.8, "submediant": 0.7},
     "classical": {"dominant": 1.4, "relative": 1.2, "subdominant": 0.9, "parallel": 0.6},
     "orchestral": {

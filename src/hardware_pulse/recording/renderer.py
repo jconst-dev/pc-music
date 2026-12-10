@@ -91,7 +91,12 @@ def select_notes(
     for note in model.notes:
         if roles is not None and note.role not in roles:
             continue
-        if mode == "performance" and note.status in {"dropped", "suppressed", "planned_only"}:
+        if mode == "performance" and note.status in {
+            "dropped",
+            "suppressed",
+            "planned_only",
+            "outside_window",
+        }:
             excluded[note.status] = excluded.get(note.status, 0) + 1
             continue
         chosen.append(note)

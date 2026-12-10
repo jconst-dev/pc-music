@@ -6,6 +6,8 @@ import random
 import time
 from dataclasses import dataclass, field, replace
 
+from hardware_pulse.music.engines.contracts import GenreEngine
+from hardware_pulse.music.engines.registry import engine_for
 from hardware_pulse.music.genres.articulation import (
     PIZZICATO_PROGRAM,
     STRING_PROGRAMS,
@@ -30,13 +32,9 @@ from hardware_pulse.music.genres.lines import (
     Motif,
     PhraseFrame,
     compose_arpeggio,
-    compose_bass,
     compose_canon,
     compose_counter,
-    compose_drums,
-    compose_harmony,
     compose_imitation,
-    compose_melody,
     compose_pad,
     compose_reinforcement,
     compose_timpani,
@@ -87,6 +85,8 @@ class GenrePhrase:
     timings: dict[str, float] = field(default_factory=dict)
     tempo_curve: tuple[int, ...] = ()
     directive_labels: tuple[str, ...] = ()
+    # Engine provenance: which engine (and version/state) composed the phrase
+    engine: dict[str, str] = field(default_factory=dict)
 
     @property
     def total_ticks(self) -> int:
@@ -113,10 +113,15 @@ def plan_genre_phrase(
     previous_role_count: int | None = None,
     maximum_polyphony: int = 32,
     directive: PhraseDirective | None = None,
+    engine: GenreEngine | None = None,
+    ensemble: dict[str, int | None] | None = None,
 ) -> GenrePhrase:
     timings: dict[str, float] = {}
     started = time.perf_counter()
     plan = directive or PhraseDirective()
+    # The genre engine owns the lines it specializes; callers that
+    # keep cross-phrase memory pass their own instance.
+    engine = engine or engine_for(genre.name)
     formation = decide_formation(
         genre,
         dims,
@@ -131,26 +136,51 @@ def plan_genre_phrase(
     complexity = dims.get("harmonic_complexity", 0.5)
     tension = dims.get("tension", 0.5)
     phrase_role = "antecedent" if phrase_index % 2 == 0 else "consequent"
-    slots, harmony_info = plan_skeleton(
-        key,
-        meter,
-        measures,
-        genre.harmony,
-        complexity=complexity,
-        tension=tension,
-        previous_degrees=previous_degrees,
-        phrase_role=phrase_role,
-        rng=rng,
-        cadence=plan.cadence,
-        start_degree=plan.start_degree,
-        entry_chord=plan.entry_chord,
-    )
+    director_section = plan.labels[0] if directive is not None and plan.labels else None
+    section: str | None = None
+    owned = None
+    if engine.OWNS_PROGRESSION:
+        # The engine's form decides the section first, because the section
+        # determines the progression (verse loop, chorus loop, bridge...).
+        section = engine.begin_phrase(
+            phrase_index, dims, rng, director_section, key=key, labels=plan.labels
+        )
+        key = engine.phrase_key(key, section, directed=director_section is not None)
+        meter = engine.phrase_meter(meter, section, directed=director_section is not None)
+        owned = engine.progression(
+            key,
+            meter,
+            measures,
+            section,
+            rng,
+            dims=dims,
+            cadence=plan.cadence,
+            entry_chord=plan.entry_chord,
+        )
+    if owned is not None:
+        slots, harmony_info = owned
+    else:
+        slots, harmony_info = plan_skeleton(
+            key,
+            meter,
+            measures,
+            genre.harmony,
+            complexity=complexity,
+            tension=tension,
+            previous_degrees=previous_degrees,
+            phrase_role=phrase_role,
+            rng=rng,
+            cadence=plan.cadence,
+            start_degree=plan.start_degree,
+            entry_chord=plan.entry_chord,
+        )
     bass_spec = genre.role("bass")
     pedal = plan.pedal_pc
     if pedal is not None:
         slots = apply_pedal(key, slots, pedal)
     elif (
-        bass_spec is not None
+        owned is None  # an engine that owns the progression decides pedals itself
+        and bass_spec is not None
         and bass_spec.strategy != "walking"
         and rng.random() < genre.harmony.pedal_probability * (0.5 + dims.get("stability", 0.5))
     ):
@@ -163,14 +193,49 @@ def plan_genre_phrase(
     syncopation = dims.get("syncopation", 0.5)
     if genre.rhythm.polyrhythms and rng.random() < 0.3 + 0.5 * max(syncopation, complexity):
         polyrhythm = rng.choice(genre.rhythm.polyrhythms)
-    frame = PhraseFrame(genre, key, meter, measures, slots, dict(dims), rng, plan.swing, polyrhythm)
+    # After the harmonic skeleton, so engines never perturb it): the
+    # engine places the phrase in its own form; a section may
+    # require a role (e.g. a solo needs the soloist) on top of the formation.
+    if section is None:
+        section = engine.begin_phrase(phrase_index, dims, rng, director_section)
+    for role in engine.required_roles(section):
+        if genre.role(role) is not None:
+            active.add(role)
+    if ensemble is not None:
+        # custom instrumentation: only the roles the user chose ever sound
+        chosen = {role for role in ensemble if genre.role(role) is not None}
+        active = (active & chosen) or chosen
+        if len(chosen) <= 2:
+            active = chosen
+        formation = replace(
+            formation,
+            active_roles=tuple(spec.role for spec in genre.roles if spec.role in active),
+        )
+        programs = {
+            **programs,
+            **{role: program for role, program in ensemble.items() if program is not None},
+        }
+    frame = PhraseFrame(
+        genre,
+        key,
+        meter,
+        measures,
+        slots,
+        dict(dims),
+        rng,
+        plan.swing,
+        polyrhythm,
+        phrase_index=phrase_index,
+        section=section,
+        programs={**programs, **plan.program_overrides},
+    )
 
     mark = time.perf_counter()
     notes: list[LineNote] = []
     kicks: tuple[int, ...] = ()
     drums = genre.role("drums")
     if drums is not None and "drums" in active:
-        drum_notes, kicks = compose_drums(frame, drums)
+        drum_notes, kicks = engine.drums(frame, drums)
         notes.extend(drum_notes)
     timings["rhythm_seconds"] = time.perf_counter() - mark
 
@@ -181,10 +246,11 @@ def plan_genre_phrase(
     melody_info: dict[str, object] = {}
     if melody_spec is not None and "melody" in active:
         melody_themes = tuple(p for p in plan.themes if p.bar < measures)
-        melody, motif, melody_info = compose_melody(
+        melody, motif, melody_info = engine.melody(
             frame, melody_spec, previous_melody_pitch, previous_motif, themes=melody_themes
         )
-        melody = choose_expressive_articulations(frame, melody, melody_spec.articulations)
+        if not engine.specializes("melody"):
+            melody = choose_expressive_articulations(frame, melody, melody_spec.articulations)
     timings["melody_seconds"] = time.perf_counter() - mark
 
     mark = time.perf_counter()
@@ -204,14 +270,18 @@ def plan_genre_phrase(
         if spec.role not in active or spec.role in {"drums", "melody"}:
             continue
         if spec.role == "harmony":
-            notes.extend(compose_harmony(frame, spec, melody))
+            notes.extend(engine.harmony(frame, spec, melody))
+        elif spec.role == "pad" and engine.specializes("pad"):
+            notes.extend(engine.pad(frame, spec))
         elif spec.role == "pad":
             notes.extend(compose_pad(frame, spec))
         elif spec.role == "bass":
-            bass_notes = compose_bass(frame, spec, kicks, previous_bass_pitch)
+            bass_notes = engine.bass(frame, spec, kicks, previous_bass_pitch)
             if bass_notes:
                 last_bass = bass_notes[-1].pitch
             notes.extend(bass_notes)
+        elif spec.role == "counter" and engine.specializes("counter"):
+            notes.extend(engine.counter(frame, spec, melody))
         elif spec.role == "counter":
             canon_notes: list[LineNote] = []
             if plan.counter_mode == "canon" and melody:
@@ -259,6 +329,10 @@ def plan_genre_phrase(
 
     mark = time.perf_counter()
     phrase_programs = {**programs, **plan.program_overrides}
+    if ensemble is not None:
+        phrase_programs.update({r: p for r, p in ensemble.items() if p is not None})
+        notes = _solo_takes_the_riff(notes, ensemble, frame, genre, engine, kicks, last_bass)
+        notes = _adapt_to_instruments(notes, ensemble, frame)
     harmony_spec = genre.role("harmony")
     if (
         harmony_spec is not None
@@ -283,7 +357,12 @@ def plan_genre_phrase(
         role_voice_limits=ROLE_VOICE_LIMITS,
         role_priority={name: spec.priority for name, spec in roles.items()},
     )
-    final = _shape_dynamics(final, frame.total_ticks, plan)
+    shaping = plan
+    if directive is None:
+        curve = engine.dynamics_curve(section)
+        if curve is not None:
+            shaping = replace(plan, velocity_curve=curve)
+    final = _shape_dynamics(final, frame.total_ticks, shaping)
     discards, adjustments = split_adjustments(limit_counts)
     timings["articulation_seconds"] = time.perf_counter() - mark
     timings["total_seconds"] = time.perf_counter() - started
@@ -305,6 +384,12 @@ def plan_genre_phrase(
         programs={role: phrase_programs[role] for role in active if role in phrase_programs},
         tempo_curve=plan.tempo_curve,
         directive_labels=plan.labels,
+        engine={
+            "style": engine.info.style_id,
+            "version": engine.info.version,
+            "status": engine.info.status.value,
+            "section": section,
+        },
         motif=motif,
         last_melody_pitch=melody_final[-1].pitch if melody_final else previous_melody_pitch,
         last_bass_pitch=last_bass,
@@ -347,3 +432,38 @@ def _shape_dynamics(
             level = max(20, min(127, level))
         shaped.append(replace(note, velocity=velocity, expression=level))
     return shaped
+
+
+def _adapt_to_instruments(notes, ensemble, frame):
+    """Keep each user-chosen instrument's line within its range and techniques."""
+    from hardware_pulse.music.instruments import adapt_line
+
+    by_role: dict[str, list] = {}
+    for note in notes:
+        by_role.setdefault(note.role, []).append(note)
+    out = []
+    for role, line in by_role.items():
+        program = ensemble.get(role)
+        if program is None:
+            out.extend(line)
+            continue
+        adapted, report = adapt_line(line, program)
+        frame.count("instrument_octave_moves", report["octave_moves"])
+        frame.count("instrument_technique_substitutions", report["technique_substitutions"])
+        out.extend(adapted)
+    return out
+
+
+def _solo_takes_the_riff(notes, ensemble, frame, genre, engine, kicks, previous_bass):
+    """A single chosen instrument whose role rests in this section (e.g. a
+    metal riff passage without a vocal line) plays the genre's bass/riff line
+    instead, so a solo composition never falls silent for whole phrases."""
+    if len(ensemble) != 1 or notes:
+        return notes
+    (role,) = ensemble
+    bass_spec = genre.role("bass")
+    if role == "bass" or bass_spec is None:
+        return notes
+    line = engine.bass(frame, bass_spec, kicks, previous_bass)
+    frame.count("solo_riff_takeover_notes", len(line))
+    return [replace(note, role=role) for note in line]

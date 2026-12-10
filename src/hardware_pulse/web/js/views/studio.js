@@ -2,6 +2,7 @@ import { send } from '../api.js';
 import { button, card, el, feedback, fmt, rows, setText } from '../dom.js';
 import { drawLines, drawPianoRoll, PALETTE, SeriesBuffer } from '../charts.js';
 import { renderForm } from './overview.js';
+import { createLibrary } from './library.js';
 
 const FORMS = ['auto', 'binary', 'ternary', 'ternary_expanded', 'rondo', 'variations', 'arc', 'cyclic', 'progressive', 'free'];
 const TICKS_PER_BEAT = 960;
@@ -13,6 +14,8 @@ function roleColor(role) {
 }
 
 export function createStudio({ refresh, getCatalog }) {
+    const library = createLibrary({ refresh, getCatalog });
+    let libraryRefreshed = 0;
     // ---- genre controls
     const genreMode = el('select', { attrs: { 'aria-label': 'Modo de gênero' } }, [
         el('option', { text: 'manual', attrs: { value: 'manual' } }),
@@ -143,6 +146,7 @@ export function createStudio({ refresh, getCatalog }) {
         identityRows, formStrip, formLabel, el('div', { className: 'actions' }, [newComposition]),
     ]);
     const root = el('div', { className: 'grid' }, [
+        ...library.cards,
         card('Gênero', { subtitle: 'troca na próxima fronteira de frase' }, [
             genreRows,
             el('div', { className: 'toolbar' }, [genreMode, genreSelect, button('Aplicar', applyGenre, { className: 'primary' }), button('Cancelar transição', cancelTransition)]),
@@ -173,6 +177,10 @@ export function createStudio({ refresh, getCatalog }) {
     }
 
     function update(store) {
+        if (Date.now() - libraryRefreshed > 5000) {
+            libraryRefreshed = Date.now();
+            library.load().then(() => library.refreshLibrary());
+        }
         const stats = store.music;
         const genre = stats?.genre;
         const longform = stats?.longform;
@@ -214,7 +222,7 @@ export function createStudio({ refresh, getCatalog }) {
             }
             drawLines(tensionCanvas, [{ buffer: structural }, { buffer: local }], { max: 1, span: Math.max(4, recent.length) });
             drawTheme(id.main_theme);
-            transitions.replaceChildren(...(longform.recent_transitions || []).slice(-8).reverse().map((t) => el('li', { text: JSON.stringify(t) })));
+            transitions.replaceChildren(...(longform.recent_transitions || []).slice(-8).reverse().map((t) => el('li', { text: describeTransition(t) })));
             if (!transitions.children.length) transitions.append(el('li', { className: 'muted', text: 'nenhuma transição registrada' }));
         } else {
             rows(identityRows, [['Longo prazo', 'desativado (PC_MUSIC_LONGFORM_ENABLED)']]);
@@ -259,5 +267,15 @@ export function createStudio({ refresh, getCatalog }) {
         );
     }
 
-    return { root, update, title: 'Estúdio de composição' };
+    return { root, update, title: 'Estúdio de composição', onShow: () => library.load() };
+}
+
+// One readable line per genre transition (the raw record stays in /api/stats).
+function describeTransition(t) {
+    const total = t.compatibility && typeof t.compatibility.total === 'number'
+        ? ` · compatibilidade ${t.compatibility.total.toFixed(2)}` : '';
+    const phrase = t.confirmed_phrase ?? t.effective_phrase ?? t.boundary_phrase;
+    const at = phrase != null ? ` · frase ${phrase}` : '';
+    const last = (t.history || []).at(-1);
+    return `${t.source ?? '?'} → ${t.target ?? '?'} · ${t.status ?? ''}${at}${total}${last ? ` — ${last}` : ''}`;
 }

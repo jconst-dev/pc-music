@@ -1,4 +1,4 @@
-"""Local API for recordings, exports and history (Phase 13).
+"""Local API for recordings, exports and history.
 
 All routes use the existing local-control protection (loopback peer, Host and
 Origin checks). Handlers that touch the disk are plain ``def`` so FastAPI runs

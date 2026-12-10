@@ -1,7 +1,7 @@
 import { badge, card, el, fmt, fmtBytes, fmtRate, setText } from '../dom.js';
 import { drawLines, SeriesBuffer } from '../charts.js';
 
-// Real metric names (Phase 2/7 sampler). Device-scoped series use name@device.
+// Real metric names (telemetry sampler). Device-scoped series use name@device.
 const GROUPS = [
     ['CPU', 'cpu.'],
     ['Memória', 'memory.'],

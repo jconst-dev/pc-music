@@ -1,11 +1,11 @@
-"""Independent musical lines for Phase 10 genres.
+"""Independent musical lines for genre composition.
 
 Every generator writes its own rhythm, register and function from the same
 harmonic frame; nothing here duplicates another source line. Melody pitches are
 classified (chord tone, passing, neighbor, chromatic approach, anticipation,
 suspension, enclosure, appoggiatura) and candidate melodies are evaluated, not
 sampled blindly from the scale. Counterlines are scored against the melody with
-the Phase 6 motion classifier.
+the theory engine's motion classifier.
 """
 
 from __future__ import annotations
@@ -65,6 +65,13 @@ class PhraseFrame:
     swing: bool = True
     polyrhythm: tuple[int, int] | None = None
     stats: dict[str, int] = field(default_factory=dict)
+    # Position in the engine's form (set by GenreEngine.begin_phrase)
+    phrase_index: int = 0
+    section: str = ""
+    cache: dict = field(default_factory=dict)  # per-phrase scratch space for engines
+    # GM program per role for this phrase (formation changes included), so an
+    # engine can phrase for the instrument that will actually play the line
+    programs: dict = field(default_factory=dict)
 
     @property
     def total_ticks(self) -> int:
@@ -341,10 +348,7 @@ def _melody_candidate(
             ]
             if resolution:
                 pitch, tone = resolution[0], "resolution"
-        # Regression fix (found in Phase 13 export validation): melody notes were
-        # created with velocity 0 since Phase 10 and only the ±8 expression
-        # shaping was added later, so the melody reached the synth at velocity
-        # 1..13 in every genre. Same dynamic rule as the other lines, weighted
+        # Same dynamic rule as the other lines, weighted
         # by metric accent; the lead sits slightly above harmony (0.7).
         velocity = _velocity(frame, 0.78, frame.meter.accent_weight(tick % frame.meter.bar_ticks))
         notes.append(LineNote("melody", tick, duration, pitch, velocity, tone=tone))
@@ -1211,7 +1215,7 @@ def compose_canon(
     delay_bars: int = 1,
     degrees: int = -7,
 ) -> tuple[list[LineNote], dict[str, float]]:
-    """Strict canon (Phase 12.1.6): every melody note, same rhythm, delayed.
+    """Strict canon: every melody note, same rhythm, delayed.
 
     Each pitch is moved ``degrees`` scale steps (diatonic transposition, so the
     answer stays in the key and keeps the melodic shape); no note is skipped or

@@ -1,4 +1,4 @@
-"""Phase 10 genre-aware composition (opt-in via ``PC_MUSIC_GENRES_ENABLED``)."""
+"""Genre-aware composition (opt-in via ``PC_MUSIC_GENRES_ENABLED``)."""
 
 from hardware_pulse.music.genres.profiles import GENRE_NAMES, GENRES, GenreProfile, get_genre
 from hardware_pulse.music.genres.timing import (

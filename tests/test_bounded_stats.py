@@ -1,4 +1,4 @@
-"""Phase 13: bounded benchmark statistics keep percentile precision."""
+"""Bounded benchmark statistics keep percentile precision."""
 
 import random
 import sys

@@ -1,4 +1,4 @@
-"""Local, bounded session controls for deterministic Phase 8.1 audio diagnostics."""
+"""Local, bounded session controls for deterministic audio diagnostics."""
 
 from __future__ import annotations
 
@@ -166,7 +166,7 @@ class AudioDiagnosticSessionController:
 
     def start_replay(self, program: int) -> dict[str, Any]:
         if program not in DIAGNOSTIC_PROGRAMS:
-            raise ValueError("Programa fora da lista de comparação diagnóstica Fase 8.1.")
+            raise ValueError("Programa fora da lista de comparação diagnóstica.")
         self._require_live_audio()
         capture = self.capture.snapshot(include_events=False, include_pcm_trace=False)
         if capture["state"] != "ready":
@@ -186,7 +186,7 @@ class AudioDiagnosticSessionController:
 
     def start_synth_tests(self, program: int) -> dict[str, Any]:
         if program not in DIAGNOSTIC_PROGRAMS:
-            raise ValueError("Programa fora da lista de comparação diagnóstica Fase 8.1.")
+            raise ValueError("Programa fora da lista de comparação diagnóstica.")
         self._require_live_audio()
         capture = self.capture.snapshot(include_events=False, include_pcm_trace=False)
         if capture["state"] in {"capturing", "closing"}:
@@ -196,7 +196,7 @@ class AudioDiagnosticSessionController:
 
     def start_offline_render(self, program: int) -> dict[str, Any]:
         if program not in DIAGNOSTIC_PROGRAMS:
-            raise ValueError("Programa fora da lista de comparação diagnóstica Fase 8.1.")
+            raise ValueError("Programa fora da lista de comparação diagnóstica.")
         capture = self.capture.snapshot(include_events=False, include_pcm_trace=False)
         if capture["state"] != "ready" or not capture["event_count"]:
             raise RuntimeError("É necessária uma captura Lead completa para renderizar o WAV.")
@@ -720,7 +720,7 @@ def render_captured_sequence_wav(
 ) -> dict[str, Any]:
     """Render the captured Lead events to a temporary diagnostic-only WAV via real FluidSynth."""
     if program not in DIAGNOSTIC_PROGRAMS:
-        raise ValueError("Programa fora da lista de comparação diagnóstica Fase 8.1.")
+        raise ValueError("Programa fora da lista de comparação diagnóstica.")
     if config.soundfont_path is None:
         raise RuntimeError("SoundFont não configurado para render PCM offline.")
     records = [

@@ -1,4 +1,4 @@
-"""Phase 13: incremental WAV writer (controlled synthetic signals only)."""
+"""Incremental WAV writer (controlled synthetic signals only)."""
 
 import wave
 

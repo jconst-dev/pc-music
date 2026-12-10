@@ -85,7 +85,7 @@ def generate_theme(
 
 
 def period_tails(theme: Motif, meter: Meter) -> tuple[Motif, Motif]:
-    """Antecedent and consequent continuation cells of a theme (Phase 12.1.6).
+    """Antecedent and consequent continuation cells of a theme.
 
     Derived deterministically from the cell (same cell → same tails), so the
     four-bar period keeps one identity on every statement and return:

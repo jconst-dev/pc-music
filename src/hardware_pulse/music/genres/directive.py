@@ -1,9 +1,9 @@
 """Optional structural directive passed from a long-form plan to one genre phrase.
 
-Phase 10 plans every phrase from local context only. Phase 11 decides structure
+The genre planner plans every phrase from local context only. Long-form decides structure
 (cadence goals, thematic statements, formation bounds, dynamic curves, pedals,
 counterpoint mode) one level above and hands it down through this immutable
-record. Every field is optional; ``PhraseDirective()`` reproduces Phase 10.
+record. Every field is optional; ``PhraseDirective()`` reproduces plain genre phrases.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ class ThemePlacement:
     degree_shift: int = 0  # diatonic transposition / sequence step
     semitone_shift: int = 0  # chromatic transposition
     octave_shift: int = 0  # register change
-    # Phase 12.1.6 periods: a tail continues from the previous melody note
+    # Periods: a tail continues from the previous melody note
     # instead of re-anchoring on the chord, and may end open (2nd/5th degree,
     # half-cadence feel) or closed (tonic).
     continue_line: bool = False
@@ -42,7 +42,7 @@ class ThemePlacement:
 class PhraseDirective:
     cadence: str | None = None
     start_degree: int | None = None
-    # Phase 12.1.6: explicit first chord of a modulation transition, as
+    # Explicit first chord of a modulation transition, as
     # (root pitch class, quality spec, device label) — e.g. an enharmonically
     # reinterpreted diminished seventh. Spelled in the phrase (target) key.
     entry_chord: tuple[int, str, str] | None = None

@@ -38,3 +38,15 @@ recordings/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Native runtimes and SoundFonts are installed per machine, never versioned
+libs/
+*.sf2
+*.sf3
+*.zip
+*.exe
+*.dll
+
+# Local state written by tools and the application
+*.corrupt-*
+*.incompatible-*

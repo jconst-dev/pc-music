@@ -187,7 +187,7 @@ def test_sequencer_requires_started_scheduler_and_rejects_invalid_time() -> None
     scheduler.stop()
 
 
-# --- Phase 12.1: lookahead (regression for events scheduled already late) ---
+# --- Lookahead (regression for events scheduled already late) ---
 
 
 def test_lookahead_schedules_next_step_before_its_deadline() -> None:

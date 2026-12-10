@@ -1,4 +1,4 @@
-"""Typed MIDI control points attached to a note (Phase 12.1).
+"""Typed MIDI control points attached to a note.
 
 A ``ControlPoint`` is a continuous controller or pitch-bend value sent at a
 fixed offset (in quarter-note beats) from the start of its note. Only an

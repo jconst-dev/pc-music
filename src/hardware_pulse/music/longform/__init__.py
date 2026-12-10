@@ -1,4 +1,4 @@
-"""Phase 11 long-form composition (hierarchical structure over Phase 10 genres)."""
+"""Long-form composition (hierarchical structure over the genre composer)."""
 
 from __future__ import annotations
 

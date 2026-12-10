@@ -26,8 +26,7 @@ WALL = datetime(2026, 12, 5, tzinfo=timezone.utc)
 
 def find(batch, name: str, device_id: str | None = None):
     return next(
-        sample for sample in batch.samples
-        if sample.name == name and sample.device_id == device_id
+        sample for sample in batch.samples if sample.name == name and sample.device_id == device_id
     )
 
 
@@ -174,12 +173,40 @@ def test_perf_permission_error_is_reported_without_elevation(monkeypatch) -> Non
 def test_network_explicit_interface_aliases_only_selected_device(tmp_path: Path) -> None:
     class Provider:
         samples = [
-            {"eth0": {"bytes_recv": 1, "bytes_sent": 2, "packets_recv": 1,
-                      "packets_sent": 1, "errin": 0, "errout": 0, "dropin": 0, "dropout": 0}},
-            {"eth0": {"bytes_recv": 10, "bytes_sent": 20, "packets_recv": 2,
-                      "packets_sent": 2, "errin": 0, "errout": 0, "dropin": 0, "dropout": 0},
-             "eth1": {"bytes_recv": 100, "bytes_sent": 200, "packets_recv": 3,
-                      "packets_sent": 4, "errin": 0, "errout": 0, "dropin": 0, "dropout": 0}},
+            {
+                "eth0": {
+                    "bytes_recv": 1,
+                    "bytes_sent": 2,
+                    "packets_recv": 1,
+                    "packets_sent": 1,
+                    "errin": 0,
+                    "errout": 0,
+                    "dropin": 0,
+                    "dropout": 0,
+                }
+            },
+            {
+                "eth0": {
+                    "bytes_recv": 10,
+                    "bytes_sent": 20,
+                    "packets_recv": 2,
+                    "packets_sent": 2,
+                    "errin": 0,
+                    "errout": 0,
+                    "dropin": 0,
+                    "dropout": 0,
+                },
+                "eth1": {
+                    "bytes_recv": 100,
+                    "bytes_sent": 200,
+                    "packets_recv": 3,
+                    "packets_sent": 4,
+                    "errin": 0,
+                    "errout": 0,
+                    "dropin": 0,
+                    "dropout": 0,
+                },
+            },
         ]
         index = 0
 
@@ -196,9 +223,7 @@ def test_network_explicit_interface_aliases_only_selected_device(tmp_path: Path)
         folder = root / name
         folder.mkdir(parents=True)
         (folder / "type").write_text(if_type, encoding="ascii")
-    collector = NetworkCollector(
-        Provider(), aggregate_interface="eth1", sys_net_root=root
-    )
+    collector = NetworkCollector(Provider(), aggregate_interface="eth1", sys_net_root=root)
     first = collector.collect(1.0, WALL)
     second = collector.collect(2.0, WALL)
     assert find(first, "network.aggregate.bytes_received").status == MetricStatus.UNAVAILABLE

@@ -1,4 +1,4 @@
-"""Phase 12.1: event lifecycle counters — accepted/dropped/dispatched/applied/rendered/consumed."""
+"""Event lifecycle counters — accepted/dropped/dispatched/applied/rendered/consumed."""
 
 from __future__ import annotations
 

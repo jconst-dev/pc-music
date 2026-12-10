@@ -98,11 +98,15 @@ class ExportReport:
 def session_origin(model: SessionModel, mode: str) -> float:
     """Origin shared by every export of a session, whatever role subset is selected.
 
-    Regression (Phase 13 native validation): per-line MIDI files and WAV stems used the
+    Per-line MIDI files and WAV stems used the
     first note of their own subset as origin, so each file started at a different bar and
     stems summed to the mix with a -5 dB residual instead of lining up sample-exactly.
     """
-    excluded = {"dropped", "suppressed", "planned_only"} if mode == "performance" else set()
+    excluded = (
+        {"dropped", "suppressed", "planned_only", "outside_window", "at_stop"}
+        if mode == "performance"
+        else set()
+    )
     return _origin(model, [note for note in model.notes if note.status not in excluded])
 
 
@@ -152,7 +156,7 @@ def export_midi(
             continue
         if mode == "performance":
             status = note.status
-            if status in {"dropped", "suppressed", "planned_only"}:
+            if status in {"dropped", "suppressed", "planned_only", "outside_window", "at_stop"}:
                 report.notes_excluded[status] = report.notes_excluded.get(status, 0) + 1
                 continue
         selected.append(note)
@@ -290,6 +294,7 @@ def export_midi(
             ("composition", "composição"),
             ("section", "seção"),
             ("genre", "gênero"),
+            ("theme", "tema"),
             ("modulation", "modulação"),
         ):
             value = ctx.get(field_name)

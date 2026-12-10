@@ -1,4 +1,4 @@
-"""Phase 12 dashboard routes: state, playback, mixer, events, PCM meters, catalog.
+"""Dashboard routes: state, playback, mixer, events, PCM meters, catalog.
 
 All routes are local-only (loopback client and same-origin when an Origin is
 sent). Mutating routes validate types/ranges and bound the request body. Every
@@ -335,7 +335,7 @@ def describe_settings(settings: AppConfig) -> dict[str, Any]:
                 item(
                     "audio_effects_enabled",
                     settings.audio_effects_enabled,
-                    env="PC_MUSIC_AUDIO_EFFECTS",
+                    env="PC_MUSIC_AUDIO_EFFECTS_ENABLED",
                     runtime="PUT /api/audio/effects (imediato, temporário)",
                     restart=False,
                 ),
@@ -352,7 +352,7 @@ def describe_settings(settings: AppConfig) -> dict[str, Any]:
                 item(
                     "audio_diagnostics_enabled",
                     settings.audio_diagnostics_enabled,
-                    env="PC_MUSIC_AUDIO_DIAGNOSTICS",
+                    env="PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED",
                 ),
             ],
         },

@@ -42,7 +42,7 @@ class PCMOutputCallback:
         self._current: PCMBlock | None = None
         self._offset_frames = 0
         self.recorder: Any | None = None  # DeviceStreamRecorder (diagnostic, off by default)
-        # Phase 13 user recordings; replaced as a whole tuple (atomic swap).
+        # User recordings; replaced as a whole tuple (atomic swap).
         self.extra_recorders: tuple[Any, ...] = ()
 
     @property
@@ -78,9 +78,7 @@ class PCMOutputCallback:
                     if self._current is None:
                         self.underruns += 1
                         self.silence_frames += frames - target_frame
-                        self._record_anomaly(
-                            "pcm_underrun", silence_frames=frames - target_frame
-                        )
+                        self._record_anomaly("pcm_underrun", silence_frames=frames - target_frame)
                         self._previous_last_frame = None
                         break
                     self._measure_block_boundary(self._current)

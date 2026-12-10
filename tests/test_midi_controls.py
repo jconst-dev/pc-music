@@ -1,4 +1,4 @@
-"""Phase 12.1 MIDI control contract: ControlPoint, scheduler ownership and resets."""
+"""MIDI control contract: ControlPoint, scheduler ownership and resets."""
 
 import pytest
 

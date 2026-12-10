@@ -1,4 +1,4 @@
-"""Phase 12.1: transformation-aware thematic similarity (procedural)."""
+"""Transformation-aware thematic similarity (procedural)."""
 
 import random
 import sys

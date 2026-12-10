@@ -63,7 +63,7 @@ def test_program_select_uses_zero_based_index_and_reports_effective_preset() -> 
 
 
 def test_init_binds_gm_drum_kit_on_percussion_channel(monkeypatch, tmp_path) -> None:
-    # Regression (Phase 13 native validation): after sfload FluidSynth 2.6.3 left channel 9
+    # Regression (native Windows validation): after sfload FluidSynth 2.6.3 left channel 9
     # on bank 128 with no preset, so drums were silent live and in offline renders.
     import importlib
     import types

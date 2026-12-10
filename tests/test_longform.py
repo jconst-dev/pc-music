@@ -1,4 +1,4 @@
-"""Phase 11 long-form composition tests (synthetic fixtures only, clearly labelled)."""
+"""Long-form composition tests (synthetic fixtures only, clearly labelled)."""
 
 from __future__ import annotations
 
@@ -343,7 +343,7 @@ def test_common_tone_or_dominant_preparation_without_pivots():
     source = KeyContext(Note.parse("C"), "major")
     target = KeyContext(Note.parse("E"), "major")
     plan_ = plan_modulation(source, target, "chromatic_mediant", "classical", random.Random(0))
-    # Phase 12.1.6: C→E (4 semitones) shares the augmented triad (V+ of both keys).
+    # C→E (4 semitones) shares the augmented triad (V+ of both keys).
     assert plan_.strategy in {
         "pivot_chord",
         "common_tone",
@@ -1167,6 +1167,11 @@ def _key_changes_within_compositions(engine, phrases: int) -> tuple[int, int]:
             d["device"] in {"tonicization", "secondary_dominant", "modal_borrowing"}
             for d in record.phrase.reharmonization
         )
+        # an engine that owns the progression (jazz chart) labels its own chords
+        tonicized += sum(
+            slot.chord.device in {"secondary_dominant", "modal_borrowing"}
+            for slot in record.phrase.slots
+        )
         if previous is not None and previous[0] == composition and previous[1] != key:
             changes += 1
         previous = (composition, key)
@@ -1189,3 +1194,49 @@ def test_every_key_change_is_backed_by_a_recorded_modulation():
     metrics = engine.director.metrics
     recorded = metrics["modulation_structural_modulation"] + metrics["modulation_mode_change"]
     assert changes <= recorded
+
+
+def test_metal_under_the_longform_director_keeps_its_structure():
+    """Long form on: the director's roles become metal sections at section
+    boundaries; key changes never land inside a director section; the riff
+    plan and modal power-chord harmony survive."""
+    engine = make_engine("metal", seed=5, target_minutes=2)
+    metal = engine._genre_engine("metal")
+    seen = []
+    for _ in range(24):
+        engine._plan_one()
+        phrase = engine._phrases[-1].phrase
+        entries = [d for d in metal.director_log if "boundary" in d]
+        if phrase.genre == "metal" and entries:
+            seen.append((entries[-1], phrase))
+    assert len(seen) >= 12
+    for _entry, p in seen:
+        assert "metal_riff_plan" in p.harmony_info
+        assert all(s.chord.spec == "power" or s.chord.function == "D-prep" for s in p.slots)
+    previous = None
+    for entry, p in seen:
+        tonic = p.key.tonic.pitch_class
+        if previous is not None and tonic != previous:
+            assert entry["boundary"] in ("section", "composition"), entry
+        previous = tonic
+    assert metal.form.template == "director"
+
+
+def test_hard_rock_under_the_longform_director_keeps_its_structure():
+    engine = make_engine("hard_rock", seed=4, target_minutes=2)
+    hard = engine._genre_engine("hard_rock")
+    seen = []
+    for _ in range(20):
+        engine._plan_one()
+        phrase = engine._phrases[-1].phrase
+        entries = [d for d in hard.director_log if "boundary" in d]
+        if phrase.genre == "hard_rock" and entries:
+            seen.append((entries[-1], phrase))
+    assert len(seen) >= 10
+    previous = None
+    for entry, p in seen:
+        assert "hard_rock_family" in p.harmony_info
+        tonic = p.key.tonic.pitch_class
+        if previous is not None and tonic != previous:
+            assert entry["boundary"] in ("section", "composition"), entry
+        previous = tonic

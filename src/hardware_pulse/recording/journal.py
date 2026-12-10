@@ -96,6 +96,9 @@ class PerformanceJournal:
         self.first_beat: float | None = None
         self.last_beat: float | None = None
         self.composition_ids: list[str] = []
+        # Engine provenance: distinct (engine, version, status) seen; bounded
+        # by the engine catalog size, never by session length
+        self.engines: list[dict[str, str]] = []
         self._last_anchor: tuple | None = None
         self._last_context: tuple | None = None
         # Planned ids accepted while not paused, with their end beat; pruned so
@@ -167,6 +170,15 @@ class PerformanceJournal:
                 composition = context.get("composition")
                 if composition and composition not in self.composition_ids:
                     self.composition_ids.append(composition)
+                engine = context.get("engine")
+                if engine:
+                    entry = {
+                        "engine": str(engine),
+                        "version": str(context.get("engine_version")),
+                        "status": str(context.get("engine_status")),
+                    }
+                    if entry not in self.engines and len(self.engines) < 64:
+                        self.engines.append(entry)
                 self._push(("ctx", absolute_step, dict(context)))
         if absolute_step % PRUNE_EVERY_STEPS == 0 and self._ids:
             horizon = absolute_step / 4 - PRUNE_MARGIN_BEATS

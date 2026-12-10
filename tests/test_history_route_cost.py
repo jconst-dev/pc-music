@@ -1,4 +1,4 @@
-"""Phase 12.1 regression: /api/telemetry/history must not materialise every row.
+"""Regression: /api/telemetry/history must not materialise every row.
 
 With the dashboard open, building a view object for every metric of every
 history entry held the GIL for ~350 ms every 5 s and raised scheduler lateness.
