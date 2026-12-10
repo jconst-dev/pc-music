@@ -48,6 +48,8 @@ class Note:
     applied: bool | None = None  # None = no render observation (e.g. audio off)
     suppressed: bool = False
     applied_frame: int | None = None
+    outside_window: bool = False  # due after the recording stopped (never due inside it)
+    at_stop: bool = False  # due within one scheduler tick before the stop (not dispatched in time)
 
     @property
     def end(self) -> float:
@@ -66,6 +68,10 @@ class Note:
             return "suppressed"
         if self.dispatched:
             return "cut" if self.cut_beat is not None and self.cut_beat < self.end else "played"
+        if self.outside_window:
+            return "outside_window"
+        if self.at_stop:
+            return "at_stop"
         return "planned_only"
 
 
@@ -94,6 +100,11 @@ class SessionModel:
         for note in self.notes:
             seen.setdefault(note.role, None)
         return list(seen)
+
+
+# one scheduler tick (the dispatch loop period is 5–10 ms): a note due this
+# close to the stop was planned in time but the stop came before its tick
+STOP_TOLERANCE_SECONDS = 0.02
 
 
 def build_model(records: list[dict[str, Any]]) -> SessionModel:
@@ -168,6 +179,20 @@ def build_model(records: list[dict[str, Any]]) -> SessionModel:
             return None
         anchor_mono, anchor_beat, bpm = anchors[index]
         return anchor_beat + (mono - anchor_mono) * bpm / 60.0
+
+    stop_mono = (footer or {}).get("stop_mono")
+    if stop_mono is not None and anchors:
+        stop_beat = beat_at(float(stop_mono))
+        if stop_beat is not None:
+            bpm = next((b for m, _b, b in reversed(anchors) if m <= float(stop_mono)), 120.0)
+            tolerance = STOP_TOLERANCE_SECONDS * bpm / 60.0
+            for note in notes.values():
+                if note.dispatched or note.dropped_reason is not None:
+                    continue
+                if note.beat > stop_beat:
+                    note.outside_window = True
+                elif note.beat >= stop_beat - tolerance:
+                    note.at_stop = True
 
     for event_id, deadline, reason in pending_cuts:
         note = notes.get(event_id)

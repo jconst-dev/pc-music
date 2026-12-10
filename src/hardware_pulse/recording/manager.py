@@ -137,7 +137,7 @@ class RecordingManager:
         self._closed = threading.Event()
         # Provenance metadata is computed once, off the recording-start path:
         # importlib.metadata scanning holds the GIL for ~70 ms, which stalled
-        # the scheduler thread when done inside start() (Phase 13 benchmark
+        # the scheduler thread when done inside start() (benchmark
         # finding). Versions are read here, at construction (before music
         # starts); the SoundFont hash (I/O + hashlib, GIL released) runs in a
         # background thread and start() only waits for it if still running.
@@ -426,7 +426,16 @@ class RecordingManager:
                 except Exception as exc:
                     issues.append(f"falha ao finalizar o WAV: {exc}")
                     audio_info = None
-        journal.stop({"reason": reason, "cancelled": cancel, "elapsed_seconds": round(elapsed, 3)})
+        journal.stop(
+            {
+                "reason": reason,
+                "cancelled": cancel,
+                "elapsed_seconds": round(elapsed, 3),
+                # the instant the recording window closed: undispatched notes due
+                # after it are "outside_window", not lost
+                "stop_mono": self.clock(),
+            }
+        )
         counters = journal.counters()
         if journal.overflow:
             issues.append(
@@ -442,6 +451,7 @@ class RecordingManager:
             stop_reason=reason,
             duration_seconds=round(elapsed, 3),
             compositions=list(journal.composition_ids),
+            engines=list(journal.engines),
             counters=counters,
             audio=audio_info,
             issues=issues,

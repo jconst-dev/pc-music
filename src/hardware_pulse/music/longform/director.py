@@ -2,7 +2,7 @@
 
 Structural decisions (identity, form, key regions, genre, formation, tension,
 thematic development, meter, tempo, dynamics) live here. Local decisions
-(notes, chords, rhythms, voicings, articulations) remain in the Phase 10
+(notes, chords, rhythms, voicings, articulations) remain in the genre
 planner, which receives one :class:`PhraseDirective` per phrase.
 
 The director runs only on the existing planner thread; it never touches the
@@ -67,7 +67,7 @@ _TRANSFORM_FAMILIES = {
     "metric": ("metric_displacement", "rhythmic_variation"),
 }
 DEVELOPMENT_FLOOR = 0.3  # legacy related_similarity floor (kept for reports/comparison)
-# Phase 12.1: development keeps a transformation only if the cell remains
+# Development keeps a transformation only if the cell remains
 # recognisable (thematic_similarity containment). Declared rule: the value that
 # keeps >= 99 % of the generator's legitimate transformations on calibration
 # seeds 1-4 (0.8625, rounded down); held-out seeds 101-104 keep 99.1 % and accept
@@ -213,7 +213,7 @@ class LongFormDirector:
         self.section_key: KeyContext | None = None
         self.pending_modulation: ModulationPlan | None = None
         self.modulation_stage: str | None = None
-        # Timbre changes persist until the section ends (Phase 12.1.6).
+        # Timbre changes persist until the section ends.
         self.section_programs: dict[str, int] = {}
         self.intensity_offset = 0.0
         self.transition: GenreTransition | None = None
@@ -1174,7 +1174,7 @@ class LongFormDirector:
                     "realized_vs_intended": direct,
                     "realized_vs_theme": to_origin,
                     "relation": relation,
-                    # Phase 12.1: alignment-based measure (observed, not a gate).
+                    # Alignment-based measure (observed, not a gate).
                     "thematic": thematic.as_dict(),
                 }
             )

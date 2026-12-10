@@ -1,4 +1,4 @@
-"""Phase 12 dashboard: API contracts, controls, mixer, security and bounded buffers."""
+"""Dashboard: API contracts, controls, mixer, security and bounded buffers."""
 
 import asyncio
 import json

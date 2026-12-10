@@ -32,7 +32,7 @@ class AudioFormat:
         if not 8_000 <= self.sample_rate <= 192_000:
             raise ValueError("sample_rate deve estar entre 8000 e 192000 Hz.")
         if self.channels != 2:
-            raise ValueError("O pipeline PCM da Fase 8 exige dois canais estéreo.")
+            raise ValueError("O pipeline PCM exige dois canais estéreo.")
         if self.sample_format != "float32":
             raise ValueError("O único formato PCM suportado é float32.")
 

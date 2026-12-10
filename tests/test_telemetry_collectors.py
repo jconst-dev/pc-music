@@ -171,16 +171,10 @@ def test_network_rates_aggregate_source_and_device_lifecycle() -> None:
         == MetricStatus.WARMING_UP
     )
     assert find(second, "network.interface.bytes_received_rate", "eth0").value == 100.0
-    assert (
-        find(first, "network.aggregate.bytes_received_rate").status == MetricStatus.WARMING_UP
-    )
-    assert (
-        find(second, "network.aggregate.bytes_received").status == MetricStatus.UNAVAILABLE
-    )
+    assert find(first, "network.aggregate.bytes_received_rate").status == MetricStatus.WARMING_UP
+    assert find(second, "network.aggregate.bytes_received").status == MetricStatus.UNAVAILABLE
     assert find(second, "network.aggregate.bytes_received").value is None
-    assert "múltiplas interfaces" in find(
-        second, "network.aggregate.bytes_received"
-    ).message
+    assert "múltiplas interfaces" in find(second, "network.aggregate.bytes_received").message
     assert find(second, "network.interface.is_up", "eth1").value is False
 
     third = collector.collect(5.0, WALL)
@@ -191,9 +185,7 @@ def test_network_rates_aggregate_source_and_device_lifecycle() -> None:
         find(third, "network.interface.bytes_received_rate", "eth1").status
         == MetricStatus.AVAILABLE
     )
-    assert (
-        find(third, "network.aggregate.bytes_received_rate").status == MetricStatus.WARMING_UP
-    )
+    assert find(third, "network.aggregate.bytes_received_rate").status == MetricStatus.WARMING_UP
 
 
 def test_network_aggregate_rate_aliases_single_visible_interface_only() -> None:

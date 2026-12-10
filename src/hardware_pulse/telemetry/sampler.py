@@ -117,7 +117,7 @@ class TelemetrySampler:
             metrics=(),
             capabilities=tuple(self._capabilities.values()),
         )
-        # Compact history (Phase 12.1.2): one exact tuple per snapshot holding
+        # Compact history: one exact tuple per snapshot holding
         # (snapshot_id, created_monotonic, rows), each row an exact tuple of
         # atomic values (name, device_id, unit, status, value). CPython stops
         # tracking such tuples after their first young collection, so the
@@ -202,8 +202,8 @@ class TelemetrySampler:
         ``(name, device_id, unit, status, value)`` tuples shared with the sampler.
 
         Copies only the outer references (no per-metric objects), so readers that
-        need a few series can subsample before touching any row (Phase 12.1:
-        materialising every row per request held the GIL for hundreds of ms).
+        need a few series can subsample before touching any row
+        (materialising every row per request held the GIL for hundreds of ms).
         """
         with self._lock:
             return tuple(self._history)

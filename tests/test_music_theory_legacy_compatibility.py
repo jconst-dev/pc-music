@@ -26,7 +26,7 @@ def test_existing_composer_voicings_fit_theory_structures_without_replacement() 
     for chord_name, pitches in composer.chord_notes.items():
         assert set(pitch % 12 for pitch in pitches) <= structures[chord_name].pitch_classes
 
-    # The existing table and event sequence remain the source of playback behavior in Phase 6.
+    # The existing table and event sequence remain the source of playback behavior.
     assert composer.chord_notes["Cmaj9"] == (48, 60, 64, 67, 71, 74)
     first_events = composer.get_next_step(0)
     assert composer.current_chord == "Cmaj9"

@@ -1,4 +1,4 @@
-"""Phase 12.1.8 persisted preferences: atomic, versioned, recoverable, resettable."""
+"""Persisted preferences: atomic, versioned, recoverable, resettable."""
 
 import json
 

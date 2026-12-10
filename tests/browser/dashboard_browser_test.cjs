@@ -1,8 +1,8 @@
-// Real-browser test of the Phase 12 dashboard (Chromium via playwright-core).
+// Real-browser test of the dashboard (Chromium via playwright-core).
 //
 // Usage:
 //   PLAYWRIGHT_CORE=/path/to/playwright-core CHROMIUM=/path/to/chrome \
-//   BASE_URL=http://127.0.0.1:8399 SCREENSHOTS=docs/screenshots/phase12 \
+//   BASE_URL=http://127.0.0.1:8399 SCREENSHOTS=docs/screenshots/ui \
 //   node tests/browser/dashboard_browser_test.cjs
 //
 // The server must already be running. Nothing here mocks the backend: every
@@ -174,7 +174,7 @@ async function shot(page, name) {
         assert.deepEqual(errors, []);
     });
 
-    // ---- Fase 12.1.8: teclado, nomes acessíveis, regiões e reconexão (Chromium real).
+    // ---- teclado, nomes acessíveis, regiões e reconexão (Chromium real).
     await page.setViewportSize({ width: 1440, height: 900 });
 
     await step('todos os controles visíveis têm nome acessível', async () => {

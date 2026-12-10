@@ -125,13 +125,19 @@ class LinuxPressureCollector(BaseCollector):
     def collect(self, now: float, wall_time: datetime) -> CollectorBatch:
         if not self.enabled:
             return self.unavailable(
-                self._metric_specs(), MetricStatus.UNAVAILABLE,
-                "Coleta PSI está desabilitada pela configuração.", now, wall_time,
+                self._metric_specs(),
+                MetricStatus.UNAVAILABLE,
+                "Coleta PSI está desabilitada pela configuração.",
+                now,
+                wall_time,
             )
         if platform.system() != "Linux":
             return self.unavailable(
-                self._metric_specs(), MetricStatus.UNSUPPORTED,
-                "PSI e /proc/meminfo são interfaces específicas do Linux.", now, wall_time,
+                self._metric_specs(),
+                MetricStatus.UNSUPPORTED,
+                "PSI e /proc/meminfo são interfaces específicas do Linux.",
+                now,
+                wall_time,
             )
 
         samples = []
@@ -215,9 +221,7 @@ class LinuxPressureCollector(BaseCollector):
                 )
 
         try:
-            committed = parse_meminfo_text(
-                (self.proc_root / "meminfo").read_text(encoding="ascii")
-            )
+            committed = parse_meminfo_text((self.proc_root / "meminfo").read_text(encoding="ascii"))
         except FileNotFoundError:
             committed = None
             memory_status, memory_message = MetricStatus.UNSUPPORTED, "/proc/meminfo indisponível."
@@ -239,15 +243,18 @@ class LinuxPressureCollector(BaseCollector):
             ("CommitLimit", "memory.commit.limit_bytes"),
         ):
             value = committed.get(field) if committed is not None else None
-            field_status = (
-                MetricStatus.AVAILABLE
-                if value is not None
-                else memory_status
-            )
+            field_status = MetricStatus.AVAILABLE if value is not None else memory_status
             samples.append(
                 self.metric(
-                    name, value, "bytes", MetricKind.GAUGE, field_status, now, wall_time,
-                    source="linux.proc_meminfo", measurement_scope=MeasurementScope.SYSTEM,
+                    name,
+                    value,
+                    "bytes",
+                    MetricKind.GAUGE,
+                    field_status,
+                    now,
+                    wall_time,
+                    source="linux.proc_meminfo",
+                    measurement_scope=MeasurementScope.SYSTEM,
                     message=None if value is not None else memory_message,
                 )
             )
@@ -263,8 +270,7 @@ class LinuxPressureCollector(BaseCollector):
         samples.append(
             self.metric(
                 "memory.commit.percent_of_limit",
-                100.0 * committed_value / limit
-                if ratio_status == MetricStatus.AVAILABLE else None,
+                100.0 * committed_value / limit if ratio_status == MetricStatus.AVAILABLE else None,
                 "percent",
                 MetricKind.GAUGE,
                 ratio_status,
@@ -280,8 +286,10 @@ class LinuxPressureCollector(BaseCollector):
         if memory_message:
             messages.append(memory_message)
         available = any(sample.status == MetricStatus.AVAILABLE for sample in samples)
-        capability_status = MetricStatus.AVAILABLE if available else (
-            statuses[0] if statuses else MetricStatus.UNAVAILABLE
+        capability_status = (
+            MetricStatus.AVAILABLE
+            if available
+            else (statuses[0] if statuses else MetricStatus.UNAVAILABLE)
         )
         return CollectorBatch(
             tuple(samples),
@@ -294,19 +302,27 @@ class LinuxPressureCollector(BaseCollector):
         for resource in PSI_RESOURCES:
             for pressure_class in ("some", "full"):
                 for field in PSI_AVERAGES:
-                    specs.append((
-                        f"linux.pressure.{resource}.{pressure_class}.{field}_percent",
-                        "percent", MetricKind.GAUGE,
-                    ))
-                specs.append((
-                    f"linux.pressure.{resource}.{pressure_class}.total_microseconds",
-                    "microseconds", MetricKind.COUNTER,
-                ))
-        specs.extend((
-            ("memory.commit.committed_bytes", "bytes", MetricKind.GAUGE),
-            ("memory.commit.limit_bytes", "bytes", MetricKind.GAUGE),
-            ("memory.commit.percent_of_limit", "percent", MetricKind.GAUGE),
-        ))
+                    specs.append(
+                        (
+                            f"linux.pressure.{resource}.{pressure_class}.{field}_percent",
+                            "percent",
+                            MetricKind.GAUGE,
+                        )
+                    )
+                specs.append(
+                    (
+                        f"linux.pressure.{resource}.{pressure_class}.total_microseconds",
+                        "microseconds",
+                        MetricKind.COUNTER,
+                    )
+                )
+        specs.extend(
+            (
+                ("memory.commit.committed_bytes", "bytes", MetricKind.GAUGE),
+                ("memory.commit.limit_bytes", "bytes", MetricKind.GAUGE),
+                ("memory.commit.percent_of_limit", "percent", MetricKind.GAUGE),
+            )
+        )
         return tuple(specs)
 
 
@@ -354,13 +370,19 @@ class LinuxDiskstatsCollector(BaseCollector):
     def collect(self, now: float, wall_time: datetime) -> CollectorBatch:
         if not self.enabled:
             return self.unavailable(
-                self._specs(), MetricStatus.UNAVAILABLE,
-                "Coleta de /proc/diskstats está desabilitada pela configuração.", now, wall_time,
+                self._specs(),
+                MetricStatus.UNAVAILABLE,
+                "Coleta de /proc/diskstats está desabilitada pela configuração.",
+                now,
+                wall_time,
             )
         if platform.system() != "Linux":
             return self.unavailable(
-                self._specs(), MetricStatus.UNSUPPORTED,
-                "/proc/diskstats é específico do Linux.", now, wall_time,
+                self._specs(),
+                MetricStatus.UNSUPPORTED,
+                "/proc/diskstats é específico do Linux.",
+                now,
+                wall_time,
             )
         try:
             devices = parse_diskstats_text(
@@ -368,18 +390,27 @@ class LinuxDiskstatsCollector(BaseCollector):
             )
         except FileNotFoundError:
             return self.unavailable(
-                self._specs(), MetricStatus.UNSUPPORTED,
-                "/proc/diskstats não está exposto.", now, wall_time,
+                self._specs(),
+                MetricStatus.UNSUPPORTED,
+                "/proc/diskstats não está exposto.",
+                now,
+                wall_time,
             )
         except PermissionError:
             return self.unavailable(
-                self._specs(), MetricStatus.PERMISSION_DENIED,
-                "Leitura de /proc/diskstats negada.", now, wall_time,
+                self._specs(),
+                MetricStatus.PERMISSION_DENIED,
+                "Leitura de /proc/diskstats negada.",
+                now,
+                wall_time,
             )
         except OSError:
             return self.unavailable(
-                self._specs(), MetricStatus.ERROR,
-                "Falha ao ler /proc/diskstats.", now, wall_time,
+                self._specs(),
+                MetricStatus.ERROR,
+                "Falha ao ler /proc/diskstats.",
+                now,
+                wall_time,
             )
 
         current = set(devices)
@@ -406,42 +437,66 @@ class LinuxDiskstatsCollector(BaseCollector):
             in_progress_status = (
                 MetricStatus.AVAILABLE if in_progress is not None else MetricStatus.UNSUPPORTED
             )
-            samples.extend((
-                self.metric(
-                    "storage.linux.in_progress", in_progress, "requests", MetricKind.GAUGE,
-                    in_progress_status, now, wall_time, device_id=device_id,
-                    source="linux.proc_diskstats", measurement_scope=MeasurementScope.DEVICE,
-                    message=None
-                    if in_progress is not None
-                    else "Campo não exposto por este kernel.",
-                ),
-                self.metric(
-                    "storage.linux.weighted_io_time_ms", weighted_ms, "milliseconds",
-                    MetricKind.COUNTER,
-                    MetricStatus.AVAILABLE if weighted_ms is not None else MetricStatus.UNSUPPORTED,
-                    now, wall_time,
-                    device_id=device_id, source="linux.proc_diskstats",
-                    measurement_scope=MeasurementScope.DEVICE,
-                    message=None
-                    if weighted_ms is not None
-                    else "Campo não exposto por este kernel.",
-                ),
-                self.metric(
-                    "storage.linux.average_queue_depth", queue_depth, "requests",
-                    MetricKind.GAUGE, queue_status, now, wall_time, device_id=device_id,
-                    source="linux.proc_diskstats", measurement_scope=MeasurementScope.DEVICE,
-                    window_seconds=window,
-                    derivation="delta(weighted_io_time_ms) / elapsed_ms; weighted_ms/s / 1000",
-                    message=queue_message,
-                ),
-            ))
+            samples.extend(
+                (
+                    self.metric(
+                        "storage.linux.in_progress",
+                        in_progress,
+                        "requests",
+                        MetricKind.GAUGE,
+                        in_progress_status,
+                        now,
+                        wall_time,
+                        device_id=device_id,
+                        source="linux.proc_diskstats",
+                        measurement_scope=MeasurementScope.DEVICE,
+                        message=None
+                        if in_progress is not None
+                        else "Campo não exposto por este kernel.",
+                    ),
+                    self.metric(
+                        "storage.linux.weighted_io_time_ms",
+                        weighted_ms,
+                        "milliseconds",
+                        MetricKind.COUNTER,
+                        MetricStatus.AVAILABLE
+                        if weighted_ms is not None
+                        else MetricStatus.UNSUPPORTED,
+                        now,
+                        wall_time,
+                        device_id=device_id,
+                        source="linux.proc_diskstats",
+                        measurement_scope=MeasurementScope.DEVICE,
+                        message=None
+                        if weighted_ms is not None
+                        else "Campo não exposto por este kernel.",
+                    ),
+                    self.metric(
+                        "storage.linux.average_queue_depth",
+                        queue_depth,
+                        "requests",
+                        MetricKind.GAUGE,
+                        queue_status,
+                        now,
+                        wall_time,
+                        device_id=device_id,
+                        source="linux.proc_diskstats",
+                        measurement_scope=MeasurementScope.DEVICE,
+                        window_seconds=window,
+                        derivation="delta(weighted_io_time_ms) / elapsed_ms; weighted_ms/s / 1000",
+                        message=queue_message,
+                    ),
+                )
+            )
         capability_status = MetricStatus.AVAILABLE if devices else MetricStatus.UNAVAILABLE
         return CollectorBatch(
             tuple(samples),
-            (self.capability(
-                capability_status,
-                None if devices else "Nenhum dispositivo de bloco visível no namespace guest.",
-            ),),
+            (
+                self.capability(
+                    capability_status,
+                    None if devices else "Nenhum dispositivo de bloco visível no namespace guest.",
+                ),
+            ),
         )
 
     @staticmethod
@@ -455,8 +510,15 @@ class LinuxDiskstatsCollector(BaseCollector):
     def _device_unavailable(self, device_id: str, now: float, wall_time: datetime):
         return tuple(
             self.metric(
-                name, None, unit, kind, MetricStatus.UNAVAILABLE, now, wall_time,
-                device_id=device_id, source="linux.proc_diskstats",
+                name,
+                None,
+                unit,
+                kind,
+                MetricStatus.UNAVAILABLE,
+                now,
+                wall_time,
+                device_id=device_id,
+                source="linux.proc_diskstats",
                 measurement_scope=MeasurementScope.DEVICE,
                 message="Dispositivo removido ou não visível no guest.",
             )
@@ -545,31 +607,45 @@ class LinuxPerfCollector(BaseCollector):
                     else MetricStatus.ERROR
                 )
                 self._groups[name] = _PerfGroup(
-                    name, events, [], {}, status,
-                    "Evento PMU negado ou indisponível." if status != MetricStatus.ERROR
+                    name,
+                    events,
+                    [],
+                    {},
+                    status,
+                    "Evento PMU negado ou indisponível."
+                    if status != MetricStatus.ERROR
                     else "Falha ao abrir eventos PMU.",
                 )
             except (ImportError, RuntimeError):
                 self._groups[name] = _PerfGroup(
-                    name, events, [], {}, MetricStatus.UNSUPPORTED,
+                    name,
+                    events,
+                    [],
+                    {},
+                    MetricStatus.UNSUPPORTED,
                     "API perf_event_open indisponível neste runtime.",
                 )
             except Exception:
                 self._groups[name] = _PerfGroup(
-                    name, events, [], {}, MetricStatus.ERROR,
+                    name,
+                    events,
+                    [],
+                    {},
+                    MetricStatus.ERROR,
                     "Falha ao inicializar o grupo perf.",
                 )
             else:
-                self._groups[name] = _PerfGroup(
-                    name, events, fds, ids, MetricStatus.AVAILABLE
-                )
+                self._groups[name] = _PerfGroup(name, events, fds, ids, MetricStatus.AVAILABLE)
         if any(group.status == MetricStatus.AVAILABLE for group in self._groups.values()):
             self._start_status = MetricStatus.AVAILABLE
             self._start_message = None
         else:
             self._start_status = next(
-                (group.status for group in self._groups.values()
-                 if group.status == MetricStatus.PERMISSION_DENIED),
+                (
+                    group.status
+                    for group in self._groups.values()
+                    if group.status == MetricStatus.PERMISSION_DENIED
+                ),
                 MetricStatus.UNAVAILABLE,
             )
             self._start_message = "Nenhum grupo de evento perf ficou acessível à thread do sampler."
@@ -593,9 +669,7 @@ class LinuxPerfCollector(BaseCollector):
                 struct.pack_into("=Q", attr, 32, PERF_READ_FORMAT)
                 struct.pack_into("=Q", attr, 40, (1 << 5) | (1 << 6))
                 ctypes.set_errno(0)
-                fd = int(syscall(
-                    298, ctypes.byref(attr), tid, -1, leader, PERF_FLAG_FD_CLOEXEC
-                ))
+                fd = int(syscall(298, ctypes.byref(attr), tid, -1, leader, PERF_FLAG_FD_CLOEXEC))
                 if fd < 0:
                     error_number = ctypes.get_errno()
                     raise OSError(error_number, os.strerror(error_number))
@@ -627,9 +701,11 @@ class LinuxPerfCollector(BaseCollector):
                 samples.extend(self._unavailable_group(events, status, message, now, wall_time))
                 continue
             if group.status != MetricStatus.AVAILABLE:
-                samples.extend(self._unavailable_group(
-                    events, group.status, group.message or group.status.value, now, wall_time
-                ))
+                samples.extend(
+                    self._unavailable_group(
+                        events, group.status, group.message or group.status.value, now, wall_time
+                    )
+                )
                 continue
             try:
                 payload = os.read(group.fds[0], 24 + len(events) * 16)
@@ -660,13 +736,20 @@ class LinuxPerfCollector(BaseCollector):
 
             available_groups += 1
             for event_name, _, _ in events:
-                samples.append(self.metric(
-                    f"perf.thread.{event_name}", values[event_name],
-                    PERF_EVENT_UNITS[event_name], MetricKind.COUNTER,
-                    MetricStatus.AVAILABLE, now, wall_time,
-                    source="linux.perf_event_open", measurement_scope=MeasurementScope.THREAD,
-                    device_id="linux-perf-collector-thread",
-                ))
+                samples.append(
+                    self.metric(
+                        f"perf.thread.{event_name}",
+                        values[event_name],
+                        PERF_EVENT_UNITS[event_name],
+                        MetricKind.COUNTER,
+                        MetricStatus.AVAILABLE,
+                        now,
+                        wall_time,
+                        source="linux.perf_event_open",
+                        measurement_scope=MeasurementScope.THREAD,
+                        device_id="linux-perf-collector-thread",
+                    )
+                )
             elapsed_enabled = enabled_ns / 1_000_000_000
             elapsed_running = running_ns / 1_000_000_000
             coverage = 100.0 * running_ns / enabled_ns if enabled_ns > 0 else None
@@ -676,18 +759,28 @@ class LinuxPerfCollector(BaseCollector):
                 ("coverage_percent", coverage, "percent"),
             ):
                 status = MetricStatus.AVAILABLE if value is not None else MetricStatus.UNAVAILABLE
-                samples.append(self.metric(
-                    f"perf.thread.group.{name}.{suffix}", value, unit, MetricKind.GAUGE,
-                    status, now, wall_time, source="linux.perf_event_open",
-                    measurement_scope=MeasurementScope.THREAD,
-                    device_id="linux-perf-collector-thread",
-                    derivation=(
-                        "time_running / time_enabled * 100"
-                        if suffix == "coverage_percent"
-                        else None
-                    ),
-                    message=None if value is not None else "Grupo ainda sem tempo de habilitação.",
-                ))
+                samples.append(
+                    self.metric(
+                        f"perf.thread.group.{name}.{suffix}",
+                        value,
+                        unit,
+                        MetricKind.GAUGE,
+                        status,
+                        now,
+                        wall_time,
+                        source="linux.perf_event_open",
+                        measurement_scope=MeasurementScope.THREAD,
+                        device_id="linux-perf-collector-thread",
+                        derivation=(
+                            "time_running / time_enabled * 100"
+                            if suffix == "coverage_percent"
+                            else None
+                        ),
+                        message=None
+                        if value is not None
+                        else "Grupo ainda sem tempo de habilitação.",
+                    )
+                )
 
             if name not in HARDWARE_GROUPS:
                 derived = None
@@ -701,9 +794,7 @@ class LinuxPerfCollector(BaseCollector):
                 derived_message = "Aguardando segunda amostra do grupo."
             else:
                 window = now - group.previous_time
-                deltas = {
-                    key: value - group.previous_values[key] for key, value in values.items()
-                }
+                deltas = {key: value - group.previous_values[key] for key, value in values.items()}
                 if window <= 0 or any(delta < 0 for delta in deltas.values()):
                     derived = None
                     derived_status = MetricStatus.WARMING_UP
@@ -715,25 +806,38 @@ class LinuxPerfCollector(BaseCollector):
             if name in {"cycles_instructions", "cache", "branches"}:
                 metric_name, unit, derivation = {
                     "cycles_instructions": (
-                        "perf.thread.ipc", "instructions/cycle",
+                        "perf.thread.ipc",
+                        "instructions/cycle",
                         "delta(instructions) / delta(cycles), mesmo grupo e janela",
                     ),
                     "cache": (
-                        "perf.thread.cache_miss_ratio_percent", "percent",
+                        "perf.thread.cache_miss_ratio_percent",
+                        "percent",
                         "delta(cache_misses) / delta(cache_references) * 100",
                     ),
                     "branches": (
-                        "perf.thread.branch_miss_ratio_percent", "percent",
+                        "perf.thread.branch_miss_ratio_percent",
+                        "percent",
                         "delta(branch_misses) / delta(branch_instructions) * 100",
                     ),
                 }[name]
-                samples.append(self.metric(
-                    metric_name, derived, unit, MetricKind.GAUGE, derived_status,
-                    now, wall_time, source="linux.perf_event_open",
-                    measurement_scope=MeasurementScope.THREAD, window_seconds=window,
-                    device_id="linux-perf-collector-thread", derivation=derivation,
-                    message=derived_message,
-                ))
+                samples.append(
+                    self.metric(
+                        metric_name,
+                        derived,
+                        unit,
+                        MetricKind.GAUGE,
+                        derived_status,
+                        now,
+                        wall_time,
+                        source="linux.perf_event_open",
+                        measurement_scope=MeasurementScope.THREAD,
+                        window_seconds=window,
+                        device_id="linux-perf-collector-thread",
+                        derivation=derivation,
+                        message=derived_message,
+                    )
+                )
             group.previous_values = values
             group.previous_time = now
 
@@ -765,12 +869,21 @@ class LinuxPerfCollector(BaseCollector):
     def _unavailable_group(self, events, status, message, now, wall_time):
         samples = []
         for event_name, _, _ in events:
-            samples.append(self.metric(
-                f"perf.thread.{event_name}", None, PERF_EVENT_UNITS[event_name],
-                MetricKind.COUNTER, status, now, wall_time,
-                source="linux.perf_event_open", measurement_scope=MeasurementScope.THREAD,
-                device_id="linux-perf-collector-thread", message=message,
-            ))
+            samples.append(
+                self.metric(
+                    f"perf.thread.{event_name}",
+                    None,
+                    PERF_EVENT_UNITS[event_name],
+                    MetricKind.COUNTER,
+                    status,
+                    now,
+                    wall_time,
+                    source="linux.perf_event_open",
+                    measurement_scope=MeasurementScope.THREAD,
+                    device_id="linux-perf-collector-thread",
+                    message=message,
+                )
+            )
         if events is HARDWARE_GROUPS["cycles_instructions"]:
             derived_specs = (("perf.thread.ipc", "instructions/cycle"),)
         elif events is HARDWARE_GROUPS["cache"]:
@@ -780,11 +893,21 @@ class LinuxPerfCollector(BaseCollector):
         else:
             derived_specs = ()
         for name, unit in derived_specs:
-            samples.append(self.metric(
-                name, None, unit, MetricKind.GAUGE, status, now, wall_time,
-                source="linux.perf_event_open", measurement_scope=MeasurementScope.THREAD,
-                device_id="linux-perf-collector-thread", message=message,
-            ))
+            samples.append(
+                self.metric(
+                    name,
+                    None,
+                    unit,
+                    MetricKind.GAUGE,
+                    status,
+                    now,
+                    wall_time,
+                    source="linux.perf_event_open",
+                    measurement_scope=MeasurementScope.THREAD,
+                    device_id="linux-perf-collector-thread",
+                    message=message,
+                )
+            )
         return samples
 
     @staticmethod

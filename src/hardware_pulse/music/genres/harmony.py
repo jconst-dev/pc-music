@@ -1,4 +1,4 @@
-"""Genre-aware harmony built on the Phase 6 chord/scale engine.
+"""Genre-aware harmony built on the chord/scale theory engine.
 
 The planner produces a functional skeleton per phrase from a bounded weighted
 grammar, decorates qualities per genre (sevenths, extensions, alterations,
@@ -7,7 +7,7 @@ power/sus/add chords) and proposes *reharmonization alternatives* per slot
 passing diminished chords, chromatic approach chords, deceptive cadences, pedals).
 Alternatives are only accepted after :func:`reharmonize` scores them against the
 melody actually written over each slot. Local tonicization never changes the
-phrase key; structural modulation remains Phase 11 scope.
+phrase key; structural modulation belongs to the long-form layer.
 """
 
 from __future__ import annotations

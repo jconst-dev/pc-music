@@ -338,6 +338,15 @@ GENRE_FORMS: dict[str, tuple[tuple[FormKind, float], ...]] = {
         (FormKind.BINARY, 0.5),
     ),
     "metal": ((FormKind.PROGRESSIVE, 1.3), (FormKind.ARC, 1.0), (FormKind.RONDO, 0.6)),
+    # verse–chorus recurrence (design choice; the engine owns the song form)
+    "hard_rock": ((FormKind.RONDO, 1.2), (FormKind.TERNARY, 0.8), (FormKind.BINARY, 0.5)),
+    "progressive_metal": ((FormKind.PROGRESSIVE, 1.2), (FormKind.ARC, 0.8), (FormKind.FREE, 0.5)),
+    "symphonic_metal": ((FormKind.ARC, 1.2), (FormKind.RONDO, 0.9), (FormKind.CYCLIC, 0.6)),
+    "power_metal": ((FormKind.RONDO, 1.2), (FormKind.ARC, 0.9), (FormKind.TERNARY, 0.6)),
+    "pop_rock": ((FormKind.RONDO, 1.2), (FormKind.TERNARY, 0.9), (FormKind.BINARY, 0.6)),
+    "blues_rock": ((FormKind.VARIATIONS, 1.2), (FormKind.RONDO, 0.8), (FormKind.BINARY, 0.5)),
+    "alternative_rock": ((FormKind.RONDO, 1.0), (FormKind.TERNARY, 1.0), (FormKind.BINARY, 0.6)),
+    "progressive_rock": ((FormKind.CYCLIC, 1.2), (FormKind.ARC, 1.0), (FormKind.PROGRESSIVE, 0.8)),
     "electronic": (
         (FormKind.CYCLIC, 1.2),
         (FormKind.ARC, 1.0),

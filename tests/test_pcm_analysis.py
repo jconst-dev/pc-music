@@ -1,4 +1,4 @@
-"""Phase 12.1.1: objective PCM checks and block-processing continuity of the real DSP chain."""
+"""Objective PCM checks and block-processing continuity of the real DSP chain."""
 
 from __future__ import annotations
 

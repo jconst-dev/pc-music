@@ -1,4 +1,4 @@
-"""Objective offline PCM checks (Phase 12.1.1): discontinuities, clipping, dropouts.
+"""Objective offline PCM checks: discontinuities, clipping, dropouts.
 
 These checks never replace listening; they give reproducible numbers for the
 Lead click investigation and the native A/B renders:

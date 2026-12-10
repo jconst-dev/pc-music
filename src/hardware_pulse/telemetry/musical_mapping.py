@@ -577,7 +577,7 @@ class MappingSnapshot:
 # History point: an exact ``(timestamp, value, signal_value)`` tuple of floats/None.
 # Exact tuples of atomic values are untracked by CPython's cyclic GC after their
 # first young collection, so ~2048 points × every metric series stop being
-# traversed by each full collection (Phase 12.1.2). A dataclass instance would
+# traversed by each full collection. A dataclass instance would
 # stay tracked forever.
 _Point = tuple
 P_TIME, P_VALUE, P_SIGNAL = 0, 1, 2

@@ -1,4 +1,4 @@
-"""Phase 12.1.1: diagnostic recording of the PCM delivered to the device."""
+"""Diagnostic recording of the PCM delivered to the device."""
 
 from __future__ import annotations
 

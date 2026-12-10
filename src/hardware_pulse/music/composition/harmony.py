@@ -1,4 +1,4 @@
-"""Functional chord candidates built from the Phase 6 theory engine."""
+"""Functional chord candidates built from the theory engine."""
 
 from __future__ import annotations
 

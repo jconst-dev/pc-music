@@ -206,14 +206,28 @@ class SystemInfoCollector(BaseCollector):
             message = "Inventário DRM via sysfs é específico do Linux."
             return [
                 self.metric(
-                    "system.gpu.visible_count", None, "devices", MetricKind.INVENTORY,
-                    status, now, wall_time, source="linux.sysfs.drm",
-                    measurement_scope=MeasurementScope.SYSTEM, message=message,
+                    "system.gpu.visible_count",
+                    None,
+                    "devices",
+                    MetricKind.INVENTORY,
+                    status,
+                    now,
+                    wall_time,
+                    source="linux.sysfs.drm",
+                    measurement_scope=MeasurementScope.SYSTEM,
+                    message=message,
                 ),
                 self.metric(
-                    "system.gpu.vendor", None, "text", MetricKind.INVENTORY,
-                    status, now, wall_time, source="linux.sysfs.drm",
-                    measurement_scope=MeasurementScope.DEVICE, message=message,
+                    "system.gpu.vendor",
+                    None,
+                    "text",
+                    MetricKind.INVENTORY,
+                    status,
+                    now,
+                    wall_time,
+                    source="linux.sysfs.drm",
+                    measurement_scope=MeasurementScope.DEVICE,
+                    message=message,
                 ),
             ]
 
@@ -223,9 +237,9 @@ class SystemInfoCollector(BaseCollector):
             for candidate in candidates:
                 if re.fullmatch(r"card\d+", candidate.name):
                     try:
-                        device_class = (candidate / "device" / "class").read_text(
-                            encoding="ascii"
-                        ).strip()
+                        device_class = (
+                            (candidate / "device" / "class").read_text(encoding="ascii").strip()
+                        )
                         if device_class.lower().startswith("0x03"):
                             cards.append(candidate)
                     except OSError:
@@ -235,40 +249,66 @@ class SystemInfoCollector(BaseCollector):
         except PermissionError:
             return [
                 self.metric(
-                    "system.gpu.visible_count", None, "devices", MetricKind.INVENTORY,
-                    MetricStatus.PERMISSION_DENIED, now, wall_time,
-                    source="linux.sysfs.drm", measurement_scope=MeasurementScope.SYSTEM,
+                    "system.gpu.visible_count",
+                    None,
+                    "devices",
+                    MetricKind.INVENTORY,
+                    MetricStatus.PERMISSION_DENIED,
+                    now,
+                    wall_time,
+                    source="linux.sysfs.drm",
+                    measurement_scope=MeasurementScope.SYSTEM,
                     message="Leitura de inventário DRM negada.",
                 ),
                 self.metric(
-                    "system.gpu.vendor", None, "text", MetricKind.INVENTORY,
-                    MetricStatus.PERMISSION_DENIED, now, wall_time,
-                    source="linux.sysfs.drm", measurement_scope=MeasurementScope.DEVICE,
+                    "system.gpu.vendor",
+                    None,
+                    "text",
+                    MetricKind.INVENTORY,
+                    MetricStatus.PERMISSION_DENIED,
+                    now,
+                    wall_time,
+                    source="linux.sysfs.drm",
+                    measurement_scope=MeasurementScope.DEVICE,
                     message="Leitura de inventário DRM negada.",
                 ),
             ]
         except OSError:
             cards = []
 
-        samples = [self.metric(
-            "system.gpu.visible_count", len(cards) if cards else None, "devices",
-            MetricKind.INVENTORY,
-            MetricStatus.AVAILABLE if cards else MetricStatus.UNAVAILABLE,
-            now, wall_time, source="linux.sysfs.drm",
-            measurement_scope=MeasurementScope.SYSTEM,
-            message=(
-                None
-                if cards
-                else "Nenhum dispositivo DRM visível; isso não prova ausência no host."
-            ),
-        )]
+        samples = [
+            self.metric(
+                "system.gpu.visible_count",
+                len(cards) if cards else None,
+                "devices",
+                MetricKind.INVENTORY,
+                MetricStatus.AVAILABLE if cards else MetricStatus.UNAVAILABLE,
+                now,
+                wall_time,
+                source="linux.sysfs.drm",
+                measurement_scope=MeasurementScope.SYSTEM,
+                message=(
+                    None
+                    if cards
+                    else "Nenhum dispositivo DRM visível; isso não prova ausência no host."
+                ),
+            )
+        ]
         if not cards:
-            samples.append(self.metric(
-                "system.gpu.vendor", None, "text", MetricKind.INVENTORY,
-                MetricStatus.UNAVAILABLE, now, wall_time, source="linux.sysfs.drm",
-                measurement_scope=MeasurementScope.DEVICE,
-                message="Nenhum fabricante DRM está visível neste guest.",
-            ))
+            samples.append(
+                self.metric(
+                    "system.gpu.vendor",
+                    None,
+                    "text",
+                    MetricKind.INVENTORY,
+                    MetricStatus.UNAVAILABLE,
+                    now,
+                    wall_time,
+                    source="linux.sysfs.drm",
+                    measurement_scope=MeasurementScope.DEVICE,
+                    message="Nenhum fabricante DRM está visível neste guest.",
+                )
+            )
             return samples
         for index, card in enumerate(sorted(cards, key=lambda item: item.name)):
             try:
@@ -282,9 +322,19 @@ class SystemInfoCollector(BaseCollector):
                 vendor = vendor_ids.get(raw_vendor.lower(), raw_vendor)
                 status = MetricStatus.AVAILABLE
                 vendor_message = None
-            samples.append(self.metric(
-                "system.gpu.vendor", vendor, "text", MetricKind.INVENTORY, status,
-                now, wall_time, device_id=f"gpu-{index}", source="linux.sysfs.drm",
-                measurement_scope=MeasurementScope.DEVICE, message=vendor_message,
-            ))
+            samples.append(
+                self.metric(
+                    "system.gpu.vendor",
+                    vendor,
+                    "text",
+                    MetricKind.INVENTORY,
+                    status,
+                    now,
+                    wall_time,
+                    device_id=f"gpu-{index}",
+                    source="linux.sysfs.drm",
+                    measurement_scope=MeasurementScope.DEVICE,
+                    message=vendor_message,
+                )
+            )
         return samples

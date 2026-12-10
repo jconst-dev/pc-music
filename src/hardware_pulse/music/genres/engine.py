@@ -25,6 +25,9 @@ from hardware_pulse.music.composition.models import (
     MusicalMemorySnapshot,
 )
 from hardware_pulse.music.controls import ControlPoint, controls_as_dicts
+from hardware_pulse.music.engines.contracts import GenreEngine
+from hardware_pulse.music.engines.registry import engine_for
+from hardware_pulse.music.ensemble import Instrumentation
 from hardware_pulse.music.events import MusicalEvent
 from hardware_pulse.music.genres.lines import Motif
 from hardware_pulse.music.genres.planner import GenrePhrase, plan_genre_phrase
@@ -54,7 +57,7 @@ ROLE_MIX = {  # (CC7 volume, CC10 pan)
 
 
 def _program_name(index: int | None) -> str | None:
-    """Name from the shared Phase 9 GM catalogue (single source of program data)."""
+    """Name from the shared orchestration GM catalogue (single source of program data)."""
     return None if index is None else get_program(index).name
 
 
@@ -98,7 +101,7 @@ class _PlannedPhrase:
 
 
 class GenreComposerEngine:
-    """Phase 10 composer; opt-in through ``PC_MUSIC_GENRES_ENABLED``."""
+    """Genre composer; opt-in through ``PC_MUSIC_GENRES_ENABLED``."""
 
     def __init__(
         self,
@@ -152,6 +155,8 @@ class GenreComposerEngine:
         self._pending_manual: str | None = None
         self._last_error: str | None = None
         self._mix_overrides: dict[int, tuple[int | None, int | None]] = {}
+        self._instrumentation = Instrumentation()
+        self._theme_label: str | None = None
 
     # ------------------------------------------------------------------ contract
 
@@ -353,6 +358,39 @@ class GenreComposerEngine:
                 "applies_from_step": self._planned_until_step,
             }
 
+    def set_instrumentation(
+        self, instrumentation: Instrumentation, *, theme: str | None = None
+    ) -> dict[str, Any]:
+        """Change the instrumentation (and the theme label recorded with the
+        music); applies from the next unplanned phrase."""
+        if not isinstance(instrumentation, Instrumentation):
+            raise ValueError("Instrumentação inválida.")
+        with self._condition:
+            self._instrumentation = instrumentation
+            self._theme_label = theme
+            return {
+                **instrumentation.as_dict(),
+                "theme": theme,
+                "applies_from_step": self._planned_until_step,
+            }
+
+    def get_instrumentation_snapshot(self) -> dict[str, Any]:
+        with self._condition:
+            data = self._instrumentation.as_dict()
+            state = self._genre_state
+            if state is not None:
+                ensemble = self._instrumentation.ensemble(state.profile)
+                roles = [r.role for r in state.profile.roles]
+                data["active_roles"] = sorted(ensemble) if ensemble is not None else roles
+                data["genre_roles"] = [
+                    {"role": r.role, "percussion": r.percussion, "default_program": r.programs[0]}
+                    for r in state.profile.roles
+                ]
+            return data
+
+    def _ensemble_locked(self, profile) -> dict[str, int | None] | None:
+        return self._instrumentation.ensemble(profile)
+
     # ------------------------------------------------------------------ planning
 
     def _dims_locked(self) -> tuple[dict[str, float], bool]:
@@ -421,6 +459,8 @@ class GenreComposerEngine:
                 previous_bass_pitch=self._previous_bass_pitch,
                 previous_role_count=self._previous_role_count,
                 maximum_polyphony=self.genre_config.maximum_polyphony,
+                engine=self._genre_engine(state.profile.name),
+                ensemble=self._ensemble_locked(state.profile),
             )
         # The shared RNG is only touched by this planner, never by the scheduler.
         phrase = plan_genre_phrase(**inputs)
@@ -428,6 +468,13 @@ class GenreComposerEngine:
             if self._stopping:
                 return
             self._append_locked(_PlannedPhrase(index, start_step, phrase, decision))
+
+    def _genre_engine(self, name: str) -> GenreEngine:
+        """One engine per genre for this composer: keeps its bounded memory."""
+        engines = self.__dict__.setdefault("_genre_engines", {})
+        if name not in engines:
+            engines[name] = engine_for(name)
+        return engines[name]
 
     def _append_locked(self, planned: _PlannedPhrase) -> None:
         phrase = planned.phrase
@@ -516,7 +563,7 @@ class GenreComposerEngine:
     # ------------------------------------------------------------------ recording
 
     def recording_context(self, step: int) -> dict[str, Any] | None:
-        """Musical context of the phrase that owns ``step`` (Phase 13 journal).
+        """Musical context of the phrase that owns ``step`` (recording journal).
 
         Cheap: one bounded lookup under the engine lock, no snapshot copies.
         """
@@ -538,6 +585,13 @@ class GenreComposerEngine:
             "key_tonic": f"{phrase.key.tonic.letter}{accidental}",
             "key_mode": phrase.key.mode_name,
             "genre": phrase.genre,
+            "engine": phrase.engine.get("style"),
+            "engine_version": phrase.engine.get("version"),
+            "engine_status": phrase.engine.get("status"),
+            "engine_section": phrase.engine.get("section") or None,
+            "theme": self._theme_label,
+            "instrumentation": self._instrumentation.mode,
+            "programs": dict(phrase.programs),
         }
 
     # ------------------------------------------------------------------ snapshots

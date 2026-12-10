@@ -1,4 +1,4 @@
-"""Phase 13: recording manager, library safety, recovery, offline render and API."""
+"""Recording manager, library safety, recovery, offline render and API."""
 
 import io
 import json
@@ -304,9 +304,21 @@ def test_library_path_safety(tmp_path):
     for bad in ("../manifest.json", "..mid", "a/b.mid", "x.exe", ""):
         with pytest.raises(LibraryError):
             library.file_path(rec_id, bad)
+    library.update(rec_id, state="complete")
+    (path / "exports" / "ok.mid").write_bytes(b"m")
+    library.delete(rec_id)
+    assert not path.exists()
+
+
+def test_library_refuses_symlinks(tmp_path):
+    library = RecordingLibrary(tmp_path / "recs", min_free_mb=0)
+    rec_id, path = library.create(title="x", scope={}, header={})
     secret = tmp_path / "secret.mid"
     secret.write_bytes(b"x")
-    os.symlink(secret, path / "exports" / "link.mid")
+    try:
+        os.symlink(secret, path / "exports" / "link.mid")
+    except OSError as exc:  # Windows without Developer Mode/privilege
+        pytest.skip(f"symlinks unavailable here: {exc}")
     with pytest.raises(LibraryError):
         library.file_path(rec_id, "link.mid")
     library.update(rec_id, state="complete")
@@ -598,7 +610,7 @@ def test_export_queue_is_bounded(setup):
 
 
 def test_start_does_not_scan_package_metadata(setup, monkeypatch):
-    # Regression (Phase 13 benchmark): reading importlib.metadata inside start()
+    # Regression (long benchmark): reading importlib.metadata inside start()
     # held the GIL ~70 ms and delayed the scheduler by 40-60 ms at record start.
     import hardware_pulse.recording.manager as manager_module
 
@@ -612,7 +624,7 @@ def test_start_does_not_scan_package_metadata(setup, monkeypatch):
 
 
 def test_stem_shares_session_origin_so_stems_align_with_the_mix(tmp_path):
-    # Regression (Phase 13 native validation): a stem whose first note is in bar 3 used its
+    # Regression (native Windows validation): a stem whose first note is in bar 3 used its
     # own first bar as t=0, so stems were shifted against the mix (-5 dB sum residual).
     from hardware_pulse.recording.journal import event_record
 
@@ -646,3 +658,29 @@ def test_stem_shares_session_origin_so_stems_align_with_the_mix(tmp_path):
 
     _, report = export_midi(model, roles=["bass"])
     assert report.origin_beat == 0.0
+
+
+def test_manifest_records_engine_provenance(setup):
+    """The manifest lists which genre engine/version composed the take."""
+    manager, _a, composer, library = setup
+    original = composer.recording_context
+
+    def with_engine(step):
+        ctx = dict(original(step))
+        ctx.update(
+            engine="classic_rock",
+            engine_version="0.2.0",
+            engine_status="in_progress",
+            engine_section="verse" if step < 8 else "chorus",
+        )
+        return ctx
+
+    composer.recording_context = with_engine
+    rec_id = manager.start()["active"]["id"]
+    play(manager, [ev(0), ev(1)])
+    play(manager, [ev(2)], step0=8)
+    manager.stop()
+    manifest = library.read(rec_id)
+    assert manifest["engines"] == [
+        {"engine": "classic_rock", "version": "0.2.0", "status": "in_progress"}
+    ]

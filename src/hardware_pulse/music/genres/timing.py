@@ -1,6 +1,6 @@
 """Exact meter, pulse, subdivision, swing and polyrhythm arithmetic in integer ticks.
 
-All Phase 10 positions are integers in ``TICKS_PER_QUARTER`` units. The scheduler
+All genre positions are integers in ``TICKS_PER_QUARTER`` units. The scheduler
 still receives quarter-note beats; conversion happens once per event from an
 absolute integer tick, so no floating-point error is ever accumulated. The
 sequencer's sixteen-slot loop is only a dispatch grid of 240 ticks; bar and phrase
@@ -55,12 +55,12 @@ class Meter:
     def __post_init__(self) -> None:
         key = (self.numerator, self.denominator)
         if key not in ALLOWED_GROUPINGS:
-            raise ValueError(f"Compasso não suportado na Fase 10: {key[0]}/{key[1]}.")
+            raise ValueError(f"Compasso não suportado: {key[0]}/{key[1]}.")
         groups = tuple(self.grouping)
         if groups not in ALLOWED_GROUPINGS[key]:
             raise ValueError(f"Agrupamento {groups} inválido para {key[0]}/{key[1]}.")
         object.__setattr__(self, "grouping", groups)
-        # Reuse the Phase 6 contract as validation of the grouping arithmetic.
+        # Reuse the theory TimeSignature contract as validation of the grouping arithmetic.
         TimeSignature(self.numerator, self.denominator, groups)
 
     @classmethod
@@ -71,7 +71,7 @@ class Meter:
         except ValueError as exc:
             raise ValueError(f"Compasso inválido: {text!r}.") from exc
         if key not in ALLOWED_GROUPINGS:
-            raise ValueError(f"Compasso não suportado na Fase 10: {text}.")
+            raise ValueError(f"Compasso não suportado: {text}.")
         return cls(key[0], key[1], grouping or ALLOWED_GROUPINGS[key][0])
 
     @property

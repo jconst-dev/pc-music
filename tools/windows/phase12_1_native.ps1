@@ -2,13 +2,13 @@
 Hardware Pulse — Fase 12.1: roteiro de validação nativa no Windows.
 
 NÃO EXECUTADO pelo agente (sem Windows, dispositivo de áudio nem SoundFont no host
-de desenvolvimento). Procedimento completo, pré-requisitos e critérios em
-docs/consolidation-report.md, seção "Validação nativa no Windows".
+de desenvolvimento). Pré-requisitos em docs/installation.md; escopo e pendências
+em docs/platform-support.md e docs/roadmap.md.
 
 Executar no Windows nativo (não WSL), na raiz do repositório, branch
 fix/phase-12-1-consolidation. Nada aqui instala software, altera drivers ou usa
-binários do repositório (libs/fluidsynth NÃO é usado: informe uma FluidSynth
-de origem verificada com -FluidSynthDir).
+binários não verificados (informe uma FluidSynth de origem verificada com
+-FluidSynthDir).
 
 Uso (PowerShell 7+):
   pwsh -File tools/windows/phase12_1_native.ps1 `

@@ -1,4 +1,4 @@
-// Real-browser test of the Phase 13 recordings area (Chromium via playwright-core).
+// Real-browser test of the recordings area (Chromium via playwright-core).
 //
 // Usage: same environment as dashboard_browser_test.cjs; the server must run
 // with PC_MUSIC_RECORDINGS_DIR pointing to a scratch directory. Nothing is

@@ -163,7 +163,7 @@ class ApplicationRuntime:
             program_observer = getattr(audio, "set_orchestration_program_observer", None)
             if callable(program_observer):
                 program_observer(orchestration.set_actual_program)
-        # Dashboard (Phase 12): bounded dispatched-event record, line mixer and
+        # Dashboard: bounded dispatched-event record, line mixer and
         # playback controller, reachable by the API through the composer.
         self.event_timeline = EventTimeline()
         self.line_mixer = LineMixer(composer, audio)
@@ -171,7 +171,7 @@ class ApplicationRuntime:
         setattr(self.composer, "event_timeline", self.event_timeline)
         setattr(self.composer, "line_mixer", self.line_mixer)
         setattr(self.composer, "playback_controller", self.playback)
-        # Phase 12.1.8: persisted dashboard preferences, applied over config defaults.
+        # Persisted dashboard preferences, applied over config defaults.
         self.preferences = None
         self.preferences_applied: dict | None = None
         if config.preferences_path is not None:
@@ -192,7 +192,7 @@ class ApplicationRuntime:
             if config.audio_diagnostics_enabled
             else None
         )
-        # Phase 13: recordings library + manager fed by the same observers.
+        # Recordings library + manager fed by the same observers.
         self.recordings = None
         if config.recordings_path is not None:
             from hardware_pulse.recording.library import RecordingLibrary
@@ -208,6 +208,21 @@ class ApplicationRuntime:
             except OSError:
                 logger.exception("Biblioteca de gravações indisponível; gravação desativada.")
             setattr(self.composer, "recording_manager", self.recordings)
+        self.studio = None
+        if callable(getattr(composer, "set_instrumentation", None)):
+            from hardware_pulse.music.genres import GENRE_NAMES
+            from hardware_pulse.studio import StudioController, StudioLibrary
+
+            studio_path = (
+                config.preferences_path.with_name("studio.json")
+                if config.preferences_path is not None
+                else None
+            )
+            library = StudioLibrary(studio_path, GENRE_NAMES)
+            library.load()
+            self.studio = StudioController(library, composer)
+            self.studio.start()
+            setattr(self.composer, "studio", self.studio)
         if self.event_diagnostics is not None:
             setattr(self.composer, "audio_event_diagnostics", self.event_diagnostics)
             setattr(self.audio, "lead_event_capture", self.lead_capture)
@@ -325,6 +340,8 @@ class ApplicationRuntime:
         if self.diagnostic_sessions is not None:
             self.diagnostic_sessions.shutdown()
         self.stop_event.set()
+        if self.studio is not None:
+            self.studio.close()
         if self.recordings is not None:
             try:
                 self.recordings.shutdown()

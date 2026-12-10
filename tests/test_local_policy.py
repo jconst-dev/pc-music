@@ -1,4 +1,4 @@
-"""Phase 12.1.8: every dashboard route is local-only (page, static, stats, OpenAPI)."""
+"""Every dashboard route is local-only (page, static, stats, OpenAPI)."""
 
 import asyncio
 import json
@@ -139,3 +139,47 @@ def test_genres_package_imports_standalone_without_circular_import():
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_middleware_rejects_oversized_bodies_declared_and_streamed() -> None:
+    from hardware_pulse.api.server import MAX_REQUEST_BODY_BYTES
+
+    reached = []
+
+    async def app(scope, receive, send):
+        while True:
+            message = await receive()
+            if not message.get("more_body"):
+                break
+        reached.append(scope["path"])
+
+    middleware = LocalOnlyMiddleware(app)
+    headers = [
+        (b"host", b"127.0.0.1:8321"),
+        (b"content-length", str(MAX_REQUEST_BODY_BYTES + 1).encode()),
+    ]
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def one_chunk():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    scope = {"type": "http", "path": "/api/x", "headers": headers, "client": ("127.0.0.1", 1)}
+    asyncio.run(middleware(scope, one_chunk, send))
+    assert sent[0]["status"] == 413 and reached == []
+
+    chunk = b"x" * (256 * 1024)
+
+    async def endless():
+        return {"type": "http.request", "body": chunk, "more_body": True}
+
+    sent.clear()
+    scope["headers"] = [(b"host", b"127.0.0.1:8321"), (b"transfer-encoding", b"chunked")]
+    asyncio.run(middleware(scope, endless, send))
+    assert sent[0]["status"] == 413 and reached == []
+    sent.clear()
+    scope["headers"] = [(b"host", b"127.0.0.1:8321"), (b"content-length", b"2")]
+    asyncio.run(middleware(scope, one_chunk, send))
+    assert reached == ["/api/x"]

@@ -16,8 +16,10 @@ from urllib.parse import urlparse
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse
 
+from hardware_pulse import __version__
 from hardware_pulse.config import AppConfig
 from hardware_pulse.contracts import AudioBackend, CompositionEngine, TelemetryCollector
+from hardware_pulse.music.genres.profiles import GENRE_NAMES
 from hardware_pulse.telemetry.sampler import TelemetrySampler
 
 # Windows: mimetypes reads the registry, which commonly maps .js to text/plain;
@@ -65,7 +67,12 @@ def create_app(
         finally:
             active_monitor.shutdown()
 
-    app = FastAPI(title="Hardware Pulse", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(
+        title="Hardware Pulse",
+        version=__version__,
+        lifespan=lifespan,
+        **_no_external_telemetry(FastAPI),
+    )
     app.state.engine = engine
     app.state.composer = composer
     app.state.monitor = telemetry
@@ -84,7 +91,7 @@ def create_app(
     async def get_stats(
         telemetry: bool = True, compact: bool = False, sections: str | None = None
     ) -> dict[str, Any]:
-        # Phase 12.1.8: optional ``sections=a,b`` computes only those sections
+        # Optional ``sections=a,b`` computes only those sections
         # (the default response is unchanged). Unknown names → 422.
         wanted: set[str] | None = None
         if sections is not None:
@@ -216,7 +223,7 @@ def create_app(
                 or (genre is not None and not isinstance(genre, str))
                 or not isinstance(allowed, list)
                 or any(not isinstance(item, str) for item in allowed)
-                or len(allowed) > 8
+                or len(allowed) > len(GENRE_NAMES)
             ):
                 raise HTTPException(status_code=400, detail="Seleção de gênero inválida.")
             try:
@@ -336,7 +343,7 @@ def create_app(
                 and mixer is not None
                 and f"line:{instrument}" in mixer.channel_map()
             ):
-                # Phase 12.1.4: the nine F10/F11 lines (counter, arpeggio,
+                # The nine genre/long-form lines (counter, arpeggio,
                 # reinforcement, timpani, ...) are isolated by channel mute, which
                 # releases sounding notes on the synth owner.
                 if not isinstance(muted, bool):
@@ -498,6 +505,10 @@ def create_app(
 
     register_recording_routes(app, require_local_control_request)
 
+    from hardware_pulse.api.studio import register_studio_routes
+
+    register_studio_routes(app, require_local_control_request)
+
     return app
 
 
@@ -607,17 +618,70 @@ class LocalOnlyMiddleware:
             host_header,
         )
         if violation is None:
-            await self.app(scope, receive, send)
+            length = headers.get("content-length", b"0").decode("latin-1")
+            if not length.isdigit() or int(length) > MAX_REQUEST_BODY_BYTES:
+                await _reject(send, 413, "Corpo da requisição grande demais.")
+                return
+            try:
+                await self.app(scope, _bounded_receive(receive), send)
+            except _BodyTooLarge:
+                await _reject(send, 413, "Corpo da requisição grande demais.")
             return
-        body = json.dumps({"detail": violation}).encode()
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 403,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", str(len(body)).encode()),
-                ],
-            }
-        )
-        await send({"type": "http.response.body", "body": body})
+        await _reject(send, 403, violation)
+
+
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+def _bounded_receive(receive):
+    """Stop reading a (chunked) body once it exceeds MAX_REQUEST_BODY_BYTES."""
+    received = 0
+
+    async def wrapper():
+        nonlocal received
+        message = await receive()
+        if message.get("type") == "http.request":
+            received += len(message.get("body", b""))
+            if received > MAX_REQUEST_BODY_BYTES:
+                raise _BodyTooLarge
+        return message
+
+    return wrapper
+
+
+async def _reject(send, status: int, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+def _no_external_telemetry(fastapi_class: Any) -> dict[str, Any]:
+    """The API is local-only and exposes host telemetry: FastAPI's built-in
+    OpenTelemetry instrumentation (spans, metrics, logs and OTLP auto-export via
+    ``FASTAPI_OTEL_AUTO_CONFIGURE``) stays off. Older FastAPI has no such option."""
+    import inspect
+
+    if "telemetry" not in inspect.signature(fastapi_class.__init__).parameters:
+        return {}
+    return {
+        "telemetry": {
+            "tracing": False,
+            "metrics": False,
+            "logs": False,
+            "operation_spans": False,
+            "auto_configure": False,
+        }
+    }

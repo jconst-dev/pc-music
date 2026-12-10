@@ -65,7 +65,7 @@ class FluidSynthPCM:
                 )
                 if isinstance(result, int) and result < 0:
                     raise SynthesizerError(f"FluidSynth rejeitou o programa MIDI de {instrument}.")
-            # Regression (Phase 13 native validation): a fresh FluidSynth leaves channel 9 on
+            # A fresh FluidSynth leaves channel 9 on
             # bank 128 with no preset bound after sfload, so every percussion note was silent
             # (peak 1 LSB). Bind the GM standard kit explicitly; a SoundFont without drums
             # simply keeps the channel unbound instead of aborting startup.

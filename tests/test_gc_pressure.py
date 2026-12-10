@@ -1,4 +1,4 @@
-"""Phase 12.1.2: long-lived telemetry history must not be traversed by every
+"""Long-lived telemetry history must not be traversed by every
 full GC collection (gen2 pauses delayed note dispatch by up to ~210 ms)."""
 
 import gc

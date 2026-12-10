@@ -182,12 +182,21 @@ class NetworkCollector(BaseCollector):
                 )
             )
             kind, kind_status, kind_message = self._interface_kind(device_id)
-            samples.append(self.metric(
-                "network.interface.kind", kind, "category", MetricKind.INVENTORY,
-                kind_status, now, wall_time, device_id=device_id,
-                source="linux.sysfs.net_class", measurement_scope=MeasurementScope.DEVICE,
-                message=kind_message,
-            ))
+            samples.append(
+                self.metric(
+                    "network.interface.kind",
+                    kind,
+                    "category",
+                    MetricKind.INVENTORY,
+                    kind_status,
+                    now,
+                    wall_time,
+                    device_id=device_id,
+                    source="linux.sysfs.net_class",
+                    measurement_scope=MeasurementScope.DEVICE,
+                    message=kind_message,
+                )
+            )
 
         capability_status = MetricStatus.AVAILABLE if counters else MetricStatus.UNAVAILABLE
         capability_message = None if counters else "Nenhuma interface visível neste namespace."
@@ -275,8 +284,10 @@ class NetworkCollector(BaseCollector):
         for source_name, (counter_name, rate_unit) in COUNTERS.items():
             value = values.get(source_name)
             valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
-            metric_status = MetricStatus.AVAILABLE if valid else (
-                MetricStatus.UNAVAILABLE if value is None else MetricStatus.ERROR
+            metric_status = (
+                MetricStatus.AVAILABLE
+                if valid
+                else (MetricStatus.UNAVAILABLE if value is None else MetricStatus.ERROR)
             )
             if valid:
                 counters[source_name] = value

@@ -29,7 +29,7 @@ DEFAULT_LOOKAHEAD_SECONDS = 0.06
 class CompositionSequencer:
     """Hand 16th-note steps to the scheduler ahead of their absolute deadlines.
 
-    With ``lookahead_seconds == 0`` (the original Phase 7–12 behaviour) a step
+    With ``lookahead_seconds == 0`` (the original behaviour) a step
     is produced only when it is already due, so events at the start of a step
     reach the scheduler at or after their deadline and any stall of this thread
     becomes dispatch lateness. A small lookahead lets the scheduler, which waits

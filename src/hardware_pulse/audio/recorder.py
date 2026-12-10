@@ -1,4 +1,4 @@
-"""Diagnostic recording of the exact PCM handed to the audio device (Phase 12.1.1).
+"""Diagnostic recording of the exact PCM handed to the audio device.
 
 Off by default (``PC_MUSIC_AUDIO_RECORD_PATH``). The device callback only calls
 :meth:`DeviceStreamRecorder.offer`, which appends an immutable ``bytes`` copy of
@@ -26,8 +26,8 @@ QUEUE_BLOCKS = 1024
 class DeviceStreamRecorder:
     """Record the PCM delivered to PortAudio.
 
-    Diagnostic use (Phase 12.1): ``atomic=False``, 16-bit without dither,
-    written in place. User recordings (Phase 13): ``atomic=True`` writes
+    Diagnostic use: ``atomic=False``, 16-bit without dither,
+    written in place. User recordings: ``atomic=True`` writes
     ``<name>.part`` and publishes it only in :meth:`finalize`; ``fmt`` may be
     ``pcm16`` (TPDF dither), ``pcm24`` or ``float32``; :meth:`pause` makes
     :meth:`offer` skip blocks (the skipped time is counted, not recorded).

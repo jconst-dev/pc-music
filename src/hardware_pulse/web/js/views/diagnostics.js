@@ -1,4 +1,4 @@
-// Phase 8.1 audio diagnostics (preserved) plus runtime/performance and
+// Audio diagnostics plus runtime/performance and
 // dashboard polling health.
 import { send } from '../api.js';
 import { button, card, el, feedback, fmt, fmtBytes, rows, setText } from '../dom.js';
@@ -59,7 +59,7 @@ export function createDiagnostics({ refresh, pollerStatus }) {
         roleButtons.append(node);
     }
 
-    const diagCard = card('Diagnóstico de áudio (Fase 8.1)', { subtitle: 'captura real do Lead, replay A/B, testes A–J, WAV offline' }, [
+    const diagCard = card('Diagnóstico de áudio', { subtitle: 'captura real do Lead, replay A/B, testes A–J, WAV offline' }, [
         diagStatus,
         el('p', { className: 'muted', text: 'Mute diagnóstico por instrumento legado (canal MIDI):' }), roleButtons,
         el('div', { className: 'toolbar' }, [duration, buttons.start, buttons.stop]),
@@ -109,7 +109,7 @@ export function createDiagnostics({ refresh, pollerStatus }) {
         diagCard.classList.toggle('disabled', !enabled);
         for (const node of diagCard.querySelectorAll('button, select')) node.disabled = !enabled;
         if (!enabled) {
-            setText(diagStatus, 'modo diagnóstico desligado (PC_MUSIC_AUDIO_DIAGNOSTICS=true + reinício para habilitar)');
+            setText(diagStatus, 'modo diagnóstico desligado (PC_MUSIC_AUDIO_DIAGNOSTICS_ENABLED=true + reinício para habilitar)');
             return;
         }
         const roles = store.music?.audio_diagnostics?.roles || {};

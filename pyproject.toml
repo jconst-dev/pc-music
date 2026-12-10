@@ -1,12 +1,16 @@
 [build-system]
-requires = ["setuptools>=75,<83"]
+requires = ["setuptools>=77,<83"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "hardware-pulse"
-version = "0.1.0"
-description = "Composição procedural local orientada por telemetria agregada do computador."
+version = "1.0.0"
+description = "Procedural, adaptive music composition driven by real hardware telemetry."
 requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Alex Constantino" }]
+readme = "README.md"
 dependencies = [
     "fastapi>=0.115,<1",
     "psutil>=7,<8",
